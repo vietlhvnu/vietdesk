@@ -1,0 +1,27 @@
+# Máy chủ riêng: hbbs (tìm máy, cấp khoá) + hbbr (trung chuyển).
+# Dùng mạng host để ufw lọc được; cổng do Docker publish thường đi vòng qua ufw.
+name: vietdesk-may-chu
+x-chung: &chung
+  image: rustdesk/rustdesk-server:1.1.16@sha256:8ecdab65deb7c84652a626380e31d11a8f1fbafd97916d57f95c20628f943c00
+  network_mode: host
+  user: "${NGUOI:?thiếu NGUOI trong .env}"
+  working_dir: /data
+  volumes: ["./data:/data"]
+  tmpfs: ["/tmp:size=16m"]
+  environment: {HOME: /tmp}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 256m
+  pids_limit: 200
+  restart: unless-stopped
+  logging: {driver: json-file, options: {max-size: "5m", max-file: "3"}}
+services:
+  # -k _ : chỉ nhận thiết bị có đúng khoá công khai. hbbr mặc định KHÔNG đòi khoá nên phải ghi rõ.
+  hbbs:
+    <<: *chung
+    command: ["hbbs", "-r", "${DIA_CHI:?thiếu DIA_CHI trong .env}", "-k", "_"]
+  hbbr:
+    <<: *chung
+    command: ["hbbr", "-k", "_"]
+    depends_on: [hbbs]

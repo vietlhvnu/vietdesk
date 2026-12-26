@@ -1,0 +1,34 @@
+# Bí mật và khoá ký: không bao giờ vào kho
+.env
+.env.*
+!.env.mau
+*.jks
+*.keystore
+key.properties
+bien-build.env
+
+# Dữ liệu máy chủ (có khoá riêng của hbbs) và tệp sinh ra
+/may-chu/data/
+__pycache__/
+
+# Tài liệu nội bộ
+/docs/
+
+# Gói dựng ra có thể nhúng địa chỉ máy chủ; tệp trạng thái của cai.sh có tên tài khoản
+*.apk
+*.deb
+*.dmg
+*.exe
+*.ipa
+*.msi
+/cai-ubuntu/*-truoc.txt
+
+# Quảng bá thương hiệu RustDesk trong bản gốc, không thuộc VietDesk; không script build nào cần
+/app/README.md
+/app/docs/
+/app/fastlane/
+/app/.github/FUNDING.yml
+/app/.github/ISSUE_TEMPLATE/
+/app/.github/pull_request_template.md
+/app/res/rustdesk-banner.svg
+/app/res/rustdesk-server-pro-ar.svg

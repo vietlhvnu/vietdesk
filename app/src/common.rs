@@ -1186,6 +1186,10 @@ fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
 // Because the url is always `https://api.rustdesk.com/version/latest`.
 #[tokio::main(flavor = "current_thread")]
 pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
+    // Chặn cả đường tự cập nhật (updater.rs): VietDesk không được cài đè bằng bản RustDesk.
+    if is_custom_client() {
+        return Ok(());
+    }
     let (request, url) =
         hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
     let proxy_conf = Config::get_socks();
@@ -1317,7 +1321,8 @@ fn get_api_server_(api: String, custom: String) -> String {
             return format!("http://{}", s);
         }
     }
-    "https://admin.rustdesk.com".to_owned()
+    // Không có máy chủ thì không có API server; không rơi về máy chủ RustDesk.
+    "".to_owned()
 }
 
 #[inline]
@@ -2466,7 +2471,9 @@ pub fn create_symmetric_key_msg(their_pk_b: [u8; 32]) -> (Bytes, Bytes, secretbo
 
 #[inline]
 pub fn using_public_server() -> bool {
-    crate::get_custom_rendezvous_server(get_option("custom-rendezvous-server")).is_empty()
+    // VietDesk không có máy chủ công cộng: true chỉ khi chưa có máy chủ nào, để giao diện nhắc nhập.
+    config::RENDEZVOUS_SERVERS.is_empty()
+        && crate::get_custom_rendezvous_server(get_option("custom-rendezvous-server")).is_empty()
 }
 
 pub struct ThrottledInterval {
@@ -2537,64 +2544,6 @@ pub fn load_custom_client() {
     }
 }
 
-fn read_custom_client_advanced_settings(
-    settings: serde_json::Value,
-    map_display_settings: &HashMap<String, &&str>,
-    map_local_settings: &HashMap<String, &&str>,
-    map_settings: &HashMap<String, &&str>,
-    map_buildin_settings: &HashMap<String, &&str>,
-    is_override: bool,
-) {
-    let mut display_settings = if is_override {
-        config::OVERWRITE_DISPLAY_SETTINGS.write().unwrap()
-    } else {
-        config::DEFAULT_DISPLAY_SETTINGS.write().unwrap()
-    };
-    let mut local_settings = if is_override {
-        config::OVERWRITE_LOCAL_SETTINGS.write().unwrap()
-    } else {
-        config::DEFAULT_LOCAL_SETTINGS.write().unwrap()
-    };
-    let mut server_settings = if is_override {
-        config::OVERWRITE_SETTINGS.write().unwrap()
-    } else {
-        config::DEFAULT_SETTINGS.write().unwrap()
-    };
-    let mut buildin_settings = config::BUILTIN_SETTINGS.write().unwrap();
-
-    if let Some(settings) = settings.as_object() {
-        for (k, v) in settings {
-            let Some(v) = v.as_str() else {
-                continue;
-            };
-            if let Some(k2) = map_display_settings.get(k) {
-                display_settings.insert(k2.to_string(), v.to_owned());
-            } else if let Some(k2) = map_local_settings.get(k) {
-                local_settings.insert(k2.to_string(), v.to_owned());
-            } else if let Some(k2) = map_settings.get(k) {
-                server_settings.insert(k2.to_string(), v.to_owned());
-            } else if let Some(k2) = map_buildin_settings.get(k) {
-                buildin_settings.insert(k2.to_string(), v.to_owned());
-            } else {
-                let k2 = k.replace("_", "-");
-                let k = k2.replace("-", "_");
-                // display
-                display_settings.insert(k.clone(), v.to_owned());
-                display_settings.insert(k2.clone(), v.to_owned());
-                // local
-                local_settings.insert(k.clone(), v.to_owned());
-                local_settings.insert(k2.clone(), v.to_owned());
-                // server
-                server_settings.insert(k.clone(), v.to_owned());
-                server_settings.insert(k2.clone(), v.to_owned());
-                // buildin
-                buildin_settings.insert(k.clone(), v.to_owned());
-                buildin_settings.insert(k2.clone(), v.to_owned());
-            }
-        }
-    }
-}
-
 #[inline]
 #[cfg(target_os = "macos")]
 pub fn get_dst_align_rgba() -> usize {
@@ -2613,77 +2562,10 @@ pub fn get_dst_align_rgba() -> usize {
     1
 }
 
-pub fn read_custom_client(config: &str) {
-    let Ok(data) = decode64(config) else {
-        log::error!("Failed to decode custom client config");
-        return;
-    };
-    const KEY: &str = "5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=";
-    let Some(pk) = get_rs_pk(KEY) else {
-        log::error!("Failed to parse public key of custom client");
-        return;
-    };
-    let Ok(data) = sign::verify(&data, &pk) else {
-        log::error!("Failed to dec custom client config");
-        return;
-    };
-    let Ok(mut data) =
-        serde_json::from_slice::<std::collections::HashMap<String, serde_json::Value>>(&data)
-    else {
-        log::error!("Failed to parse custom client config");
-        return;
-    };
-
-    if let Some(app_name) = data.remove("app-name") {
-        if let Some(app_name) = app_name.as_str() {
-            *config::APP_NAME.write().unwrap() = app_name.to_owned();
-        }
-    }
-
-    let mut map_display_settings = HashMap::new();
-    for s in keys::KEYS_DISPLAY_SETTINGS {
-        map_display_settings.insert(s.replace("_", "-"), s);
-    }
-    let mut map_local_settings = HashMap::new();
-    for s in keys::KEYS_LOCAL_SETTINGS {
-        map_local_settings.insert(s.replace("_", "-"), s);
-    }
-    let mut map_settings = HashMap::new();
-    for s in keys::KEYS_SETTINGS {
-        map_settings.insert(s.replace("_", "-"), s);
-    }
-    let mut buildin_settings = HashMap::new();
-    for s in keys::KEYS_BUILDIN_SETTINGS {
-        buildin_settings.insert(s.replace("_", "-"), s);
-    }
-    if let Some(default_settings) = data.remove("default-settings") {
-        read_custom_client_advanced_settings(
-            default_settings,
-            &map_display_settings,
-            &map_local_settings,
-            &map_settings,
-            &buildin_settings,
-            false,
-        );
-    }
-    if let Some(overwrite_settings) = data.remove("override-settings") {
-        read_custom_client_advanced_settings(
-            overwrite_settings,
-            &map_display_settings,
-            &map_local_settings,
-            &map_settings,
-            &buildin_settings,
-            true,
-        );
-    }
-    for (k, v) in data {
-        if let Some(v) = v.as_str() {
-            config::HARD_SETTINGS
-                .write()
-                .unwrap()
-                .insert(k, v.to_owned());
-        };
-    }
+// VietDesk không nhận custom.txt: cấu hình đó ký bằng khoá của RustDesk, không để khoá ấy quyết
+// tên ứng dụng và thiết lập của VietDesk.
+pub fn read_custom_client(_config: &str) {
+    log::warn!("Custom client config is not supported, ignored");
 }
 
 #[inline]

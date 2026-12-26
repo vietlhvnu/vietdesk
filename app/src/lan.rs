@@ -4,7 +4,7 @@ use hbb_common::{
     allow_err,
     anyhow::bail,
     config::Config,
-    config::{self, RENDEZVOUS_PORT},
+    config,
     log,
     protobuf::Message as _,
     rendezvous_proto::*,
@@ -23,9 +23,12 @@ use std::{
 
 type Message = RendezvousMessage;
 
+// Cổng UDP dò LAN riêng của VietDesk, cả bên nghe lẫn bên gửi; RustDesk dùng 21119.
+const VIETDESK_LAN_PORT: u16 = 21219;
+
 #[cfg(not(target_os = "ios"))]
 pub(super) fn start_listening() -> ResultType<()> {
-    let addr = SocketAddr::from(([0, 0, 0, 0], get_broadcast_port()));
+    let addr = SocketAddr::from(([0, 0, 0, 0], VIETDESK_LAN_PORT));
     let socket = std::net::UdpSocket::bind(addr)?;
     socket.set_read_timeout(Some(std::time::Duration::from_millis(1000)))?;
     log::info!("lan discovery listener started");
@@ -102,11 +105,6 @@ pub fn send_wol(id: String) {
             break;
         }
     }
-}
-
-#[inline]
-fn get_broadcast_port() -> u16 {
-    (RENDEZVOUS_PORT + 3) as _
 }
 
 fn get_mac(_ip: &IpAddr) -> String {
@@ -210,7 +208,7 @@ fn send_query() -> ResultType<Vec<UdpSocket>> {
     };
     msg_out.set_peer_discovery(peer);
     let out = msg_out.write_to_bytes()?;
-    let maddr = SocketAddr::from(([255, 255, 255, 255], get_broadcast_port()));
+    let maddr = SocketAddr::from(([255, 255, 255, 255], VIETDESK_LAN_PORT));
     for socket in &sockets {
         allow_err!(socket.send_to(&out, maddr));
     }

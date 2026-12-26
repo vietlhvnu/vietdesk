@@ -61,3 +61,13 @@ flutter/web/
 # Local git worktrees
 .worktrees/
 flutter/*.sh
+
+# VietDesk: bản gốc đưa các tệp này vào git bằng `git add -f`; kho mới phải nói rõ, thiếu là không build được.
+!*.png
+!*.svg
+!/flutter/*.sh
+!/libs/enigo/.vscode/
+
+# Quảng bá thương hiệu RustDesk. Phải nhắc lại ở đây vì `!*.svg` phía trên đè luật của .gitignore gốc kho.
+/res/rustdesk-banner.svg
+/res/rustdesk-server-pro-ar.svg

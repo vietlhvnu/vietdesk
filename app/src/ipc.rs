@@ -1021,8 +1021,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                         None
                     };
                 } else if name == "hide_cm" {
-                    value = if crate::hbbs_http::sync::is_pro() || crate::common::is_custom_client()
-                    {
+                    // VietDesk giữ hành vi bản gốc: không mở thêm đường ẩn cửa sổ quản lý kết nối.
+                    value = if crate::hbbs_http::sync::is_pro() {
                         Some(hbb_common::password_security::hide_cm().to_string())
                     } else {
                         None
@@ -2084,7 +2084,10 @@ pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>) {
     if let Ok(Some(v)) = get_config_async("rendezvous_server", ms_timeout).await {
         let mut urls = v.split(",");
         let a = urls.next().unwrap_or_default().to_owned();
-        let b: Vec<String> = urls.map(|x| x.to_owned()).collect();
+        let b: Vec<String> = urls
+            .filter(|x| !x.is_empty())
+            .map(|x| x.to_owned())
+            .collect();
         (a, b)
     } else {
         (
@@ -2204,7 +2207,11 @@ pub async fn get_nat_type(ms_timeout: u64) -> i32 {
 
 pub async fn get_rendezvous_servers(ms_timeout: u64) -> Vec<String> {
     if let Ok(Some(v)) = get_config_async("rendezvous_servers", ms_timeout).await {
-        return v.split(',').map(|x| x.to_owned()).collect();
+        return v
+            .split(',')
+            .filter(|x| !x.is_empty())
+            .map(|x| x.to_owned())
+            .collect();
     }
     return Config::get_rendezvous_servers();
 }

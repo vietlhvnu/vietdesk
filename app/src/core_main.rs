@@ -334,10 +334,15 @@ pub fn core_main() -> Option<CoreMainAction> {
                 );
                 return None;
             } else if args[0] == "--uninstall-amyuni-idd" {
+                // RustDesk dùng chung driver màn hình ảo này: còn RustDesk thì để driver lại.
                 #[cfg(windows)]
-                hbb_common::allow_err!(
-                    crate::virtual_display_manager::amyuni_idd::uninstall_driver()
-                );
+                if crate::platform::windows::is_service_registered("RustDesk") {
+                    log::info!("RustDesk is installed, keep the shared virtual display driver");
+                } else {
+                    hbb_common::allow_err!(
+                        crate::virtual_display_manager::amyuni_idd::uninstall_driver()
+                    );
+                }
                 return None;
             } else if args[0] == "--install-remote-printer" {
                 #[cfg(windows)]
@@ -357,7 +362,11 @@ pub fn core_main() -> Option<CoreMainAction> {
             } else if args[0] == "--uninstall-remote-printer" {
                 #[cfg(windows)]
                 if crate::platform::is_win_10_or_greater() {
-                    remote_printer::uninstall_printer(&crate::get_app_name());
+                    // Driver máy in dùng chung tên với RustDesk: còn RustDesk thì giữ driver.
+                    remote_printer::uninstall_printer(
+                        &crate::get_app_name(),
+                        crate::platform::windows::is_service_registered("RustDesk"),
+                    );
                     log::info!("Remote printer uninstalled");
                 }
                 return None;

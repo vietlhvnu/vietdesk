@@ -3770,6 +3770,26 @@ Color? disabledTextColor(BuildContext context, bool enabled) {
       : Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.6);
 }
 
+/// Ghi công nguồn gốc theo AGPL-3.0, dùng ở các màn Giới thiệu.
+Widget vietDeskOrigin() {
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Text('${translate('powered_by_me')} $kCoreVersion'),
+      const Text('AGPL-3.0'),
+      if (kVietDeskSourceUrl.isNotEmpty)
+        InkWell(
+          onTap: () => launchUrl(Uri.parse(kVietDeskSourceUrl)),
+          child: Text(
+            translate('Source code'),
+            style: const TextStyle(decoration: TextDecoration.underline),
+          ),
+        ),
+    ],
+  );
+}
+
 Widget loadPowered(BuildContext context) {
   if (bind.mainGetBuildinOption(key: "hide-powered-by-me") == 'Y') {
     return SizedBox.shrink();

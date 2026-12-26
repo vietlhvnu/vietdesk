@@ -35,6 +35,7 @@ class ServerModel with ChangeNotifier {
   bool _showElevation = false;
   bool hideCm = false;
   int _connectStatus = 0; // Rendezvous Server status
+  bool _noServerConfigured = false;
   String _verificationMethod = "";
   String _temporaryPasswordLength = "";
   bool _allowNumericOneTimePassword = false;
@@ -69,6 +70,8 @@ class ServerModel with ChangeNotifier {
   bool get showElevation => _showElevation;
 
   int get connectStatus => _connectStatus;
+
+  bool get noServerConfigured => _noServerConfigured;
 
   String get verificationMethod {
     final index = [
@@ -155,6 +158,12 @@ class ServerModel with ChangeNotifier {
       final statusNum = connectionStatus['status_num'] as int;
       if (statusNum != _connectStatus) {
         _connectStatus = statusNum;
+        notifyListeners();
+      }
+
+      final noServer = await bind.mainIsUsingPublicServer();
+      if (noServer != _noServerConfigured) {
+        _noServerConfigured = noServer;
         notifyListeners();
       }
 

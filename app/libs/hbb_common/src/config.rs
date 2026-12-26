@@ -54,7 +54,7 @@ const CONFIG_STORE_LOG_INTERVAL: Duration = Duration::from_secs(30);
 
 #[cfg(target_os = "macos")]
 lazy_static::lazy_static! {
-    pub static ref ORG: RwLock<String> = RwLock::new("com.carriez".to_owned());
+    pub static ref ORG: RwLock<String> = RwLock::new("vn.settle".to_owned());
 }
 
 type Size = (i32, i32, i32, i32);
@@ -68,11 +68,11 @@ lazy_static::lazy_static! {
     static ref ONLINE: Mutex<HashMap<String, i64>> = Default::default();
     pub static ref PROD_RENDEZVOUS_SERVER: RwLock<String> = RwLock::new("".to_owned());
     pub static ref EXE_RENDEZVOUS_SERVER: RwLock<String> = Default::default();
-    pub static ref APP_NAME: RwLock<String> = RwLock::new("RustDesk".to_owned());
+    pub static ref APP_NAME: RwLock<String> = RwLock::new("VietDesk".to_owned());
     static ref KEY_PAIR: Mutex<Option<KeyPair>> = Default::default();
     static ref USER_DEFAULT_CONFIG: RwLock<(UserDefaultConfig, Instant)> = RwLock::new((UserDefaultConfig::load(), Instant::now()));
     pub static ref NEW_STORED_PEER_CONFIG: Mutex<HashSet<String>> = Default::default();
-    pub static ref DEFAULT_SETTINGS: RwLock<HashMap<String, String>> = Default::default();
+    pub static ref DEFAULT_SETTINGS: RwLock<HashMap<String, String>> = RwLock::new(vietdesk_default_settings());
     pub static ref OVERWRITE_SETTINGS: RwLock<HashMap<String, String>> = Default::default();
     pub static ref DEFAULT_DISPLAY_SETTINGS: RwLock<HashMap<String, String>> = Default::default();
     pub static ref OVERWRITE_DISPLAY_SETTINGS: RwLock<HashMap<String, String>> = Default::default();
@@ -113,8 +113,116 @@ const CHARS: &[char] = &[
     'm', 'n', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
 ];
 
-pub const RENDEZVOUS_SERVERS: &[&str] = &["rs-ny.rustdesk.com"];
-pub const RS_PUB_KEY: &str = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";
+// Máy chủ và khoá công khai của VietDesk đưa vào lúc build (`VIETDESK_MAY_CHU`, `VIETDESK_KHOA`).
+// Thiếu biến thì để rỗng: không có máy chủ mặc định, người dùng tự nhập.
+const VIETDESK_MAY_CHU: &str = match option_env!("VIETDESK_MAY_CHU") {
+    Some(v) => v,
+    None => "",
+};
+const VIETDESK_DANH_SACH: [&str; 1] = [VIETDESK_MAY_CHU];
+pub const RENDEZVOUS_SERVERS: &[&str] = if VIETDESK_MAY_CHU.is_empty() {
+    &[]
+} else {
+    &VIETDESK_DANH_SACH
+};
+pub const RS_PUB_KEY: &str = match option_env!("VIETDESK_KHOA") {
+    Some(v) => v,
+    None => "",
+};
+
+// Sai định dạng thì hỏng ngay lúc build, không đợi tới lúc người dùng không kết nối được.
+const fn may_chu_hop_le(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if !(c.is_ascii_alphanumeric()
+            || c == b'.'
+            || c == b'-'
+            || c == b'_'
+            || c == b':'
+            || c == b'['
+            || c == b']')
+        {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+const _: () = assert!(
+    may_chu_hop_le(VIETDESK_MAY_CHU),
+    "VIETDESK_MAY_CHU must be host or host:port"
+);
+// Khoá công khai ed25519: 32 byte, base64 chuẩn là 43 ký tự rồi '='.
+// Ký tự thứ 43 chỉ mang 4 bit nên phải thuộc nhóm có 2 bit thấp bằng 0.
+const fn khoa_hop_le(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 44 || b[43] != b'=' {
+        return false;
+    }
+    let mut i = 0;
+    while i < 43 {
+        let c = b[i];
+        if !(c.is_ascii_alphanumeric() || c == b'+' || c == b'/') {
+            return false;
+        }
+        i += 1;
+    }
+    matches!(
+        b[42],
+        b'A' | b'E' | b'I' | b'M' | b'Q' | b'U' | b'Y' | b'c' | b'g' | b'k' | b'o' | b's' | b'w'
+            | b'0' | b'4' | b'8'
+    )
+}
+const _: () = assert!(
+    VIETDESK_MAY_CHU.is_empty() == RS_PUB_KEY.is_empty(),
+    "set both VIETDESK_MAY_CHU and VIETDESK_KHOA, or neither"
+);
+const _: () = assert!(
+    RS_PUB_KEY.is_empty() || khoa_hop_le(RS_PUB_KEY),
+    "VIETDESK_KHOA must be the base64 form of a 32 byte public key"
+);
+
+fn vietdesk_default_settings() -> HashMap<String, String> {
+    #[allow(unused_mut)]
+    let mut m = HashMap::new();
+    // Ubuntu cần chụp màn hình qua DRM để điều khiển được cả màn đăng nhập.
+    #[cfg(target_os = "linux")]
+    m.insert("allow-drm-capture".to_owned(), "Y".to_owned());
+    m
+}
+
+// Chuỗi trộn để ID tự sinh của VietDesk khác ID RustDesk trên cùng máy.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const VIETDESK_ID_SALT: &[u8] = b"vietdesk";
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const AUTO_ID_MASK: u32 = 0x1FFFFFFF;
+
+// ID mà RustDesk suy từ cùng địa chỉ MAC.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn rustdesk_id_from_mac(mac: &[u8]) -> u32 {
+    let mut id = 0u32;
+    for x in mac.iter().skip(2) {
+        id = (id << 8) | (*x as u32);
+    }
+    id & AUTO_ID_MASK
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn vietdesk_id_from_mac(mac: &[u8]) -> u32 {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(mac);
+    hasher.update(VIETDESK_ID_SALT);
+    let d = hasher.finalize();
+    let id = u32::from_be_bytes([d[0], d[1], d[2], d[3]]) & AUTO_ID_MASK;
+    if id == rustdesk_id_from_mac(mac) {
+        id ^ 1
+    } else {
+        id
+    }
+}
 
 pub const RENDEZVOUS_PORT: i32 = 21116;
 pub const RELAY_PORT: i32 = 21117;
@@ -1085,7 +1193,7 @@ impl Config {
                 .next()
                 .unwrap_or_default();
         }
-        if !rendezvous_server.contains(':') {
+        if !rendezvous_server.is_empty() && !rendezvous_server.contains(':') {
             rendezvous_server = format!("{rendezvous_server}:{RENDEZVOUS_PORT}");
         }
         rendezvous_server
@@ -1216,12 +1324,8 @@ impl Config {
 
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
-            let mut id = 0u32;
             if let Ok(Some(ma)) = mac_address::get_mac_address() {
-                for x in &ma.bytes()[2..] {
-                    id = (id << 8) | (*x as u32);
-                }
-                id &= 0x1FFFFFFF;
+                let id = vietdesk_id_from_mac(&ma.bytes());
                 log::info!("Generated id {}", id);
                 Some(id.to_string())
             } else {
@@ -3880,5 +3984,60 @@ mod tests {
             UserDefaultConfig::default().get(keys::OPTION_KEYBOARD_MODE),
             "map"
         );
+    }
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod vietdesk_tests {
+    use super::*;
+
+    fn macs() -> impl Iterator<Item = [u8; 6]> {
+        (0..2000u32).map(|i| {
+            let b = i.wrapping_mul(2_654_435_761).to_be_bytes();
+            [0x02, (i >> 8) as u8, b[0], b[1], b[2], b[3]]
+        })
+    }
+
+    #[test]
+    fn id_is_stable_across_runs() {
+        // Giá trị cố định: đổi thuật toán là đổi ID của mọi máy đã cài.
+        let mac = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
+        assert_eq!(vietdesk_id_from_mac(&mac), 235_696_673);
+        assert_eq!(rustdesk_id_from_mac(&mac), 36_914_261);
+    }
+
+    #[test]
+    fn id_differs_from_rustdesk_and_stays_in_range() {
+        let mut seen = std::collections::HashSet::new();
+        for mac in macs() {
+            let id = vietdesk_id_from_mac(&mac);
+            assert_ne!(id, rustdesk_id_from_mac(&mac), "{mac:?}");
+            assert!(id <= 0x1FFF_FFFF, "{mac:?}");
+            seen.insert(id);
+        }
+        assert!(seen.len() > 1990, "{}", seen.len());
+    }
+
+    #[test]
+    fn public_key_validation() {
+        let than = "A".repeat(42);
+        assert!(khoa_hop_le(&format!("{than}A=")));
+        assert!(khoa_hop_le(&format!("{}+/8=", "b".repeat(40))));
+        assert!(!khoa_hop_le(""));
+        assert!(!khoa_hop_le(&format!("{than}=")));
+        assert!(!khoa_hop_le(&format!("{than}AA")));
+        assert!(!khoa_hop_le(&format!("{than}A==")));
+        assert!(!khoa_hop_le(&format!("{than}B=")));
+        assert!(!khoa_hop_le(&format!("-{}A=", "A".repeat(41))));
+        assert!(!khoa_hop_le(&format!(" {}A=", "A".repeat(41))));
+    }
+
+    #[test]
+    fn server_address_validation() {
+        assert!(may_chu_hop_le(""));
+        assert!(may_chu_hop_le("example.com:21116"));
+        assert!(!may_chu_hop_le("https://example.com"));
+        assert!(!may_chu_hop_le("a.example.com,b.example.com"));
+        assert!(!may_chu_hop_le("example.com "));
     }
 }

@@ -122,7 +122,7 @@ pub use verified_update::{
     update_to_verified, VerifiedUpdateFile,
 };
 
-pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "FLUTTER_RUNNER_WIN32_WINDOW"; // main window, install window
+pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "VIETDESK_RUNNER_WIN32_WINDOW"; // main window, install window
 pub const EXPLORER_EXE: &'static str = "explorer.exe";
 pub const SET_FOREGROUND_WINDOW: &'static str = "SET_FOREGROUND_WINDOW";
 
@@ -1336,7 +1336,7 @@ pub fn lock_screen() {
     }
 }
 
-const IS1: &str = "{54E86BC2-6C85-41F3-A9EB-1A94AC9B1F93}_is1";
+const IS1: &str = "{D4352395-69FB-4AD7-B659-4A3C25D59515}_is1";
 
 fn get_subkey(name: &str, wow: bool) -> String {
     let tmp = format!(
@@ -2076,8 +2076,8 @@ fn get_public_base_dir() -> PathBuf {
 #[inline]
 pub fn get_custom_client_staging_dir() -> PathBuf {
     get_public_base_dir()
-        .join("RustDesk")
-        .join("RustDeskCustomClientStaging")
+        .join("VietDesk")
+        .join("VietDeskCustomClientStaging")
 }
 
 /// Removes the custom client staging directory.
@@ -4064,7 +4064,7 @@ pub fn handle_service_control() -> Option<std::process::ExitCode> {
         std::process::ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustDesk service control failed: {}",
+            "VietDesk service control failed: {}",
             std::io::Error::from_raw_os_error(error as i32)
         );
         std::process::ExitCode::FAILURE
@@ -4177,9 +4177,9 @@ pub fn try_remove_temp_update_files() {
             let path = entry.path();
             if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
                 // Match downloaded installers, verified copies, and abandoned handoff scripts.
-                if (file_name.starts_with("rustdesk-")
+                if (file_name.starts_with("vietdesk-")
                     && (file_name.ends_with(".msi") || file_name.ends_with(".exe")))
-                    || (file_name.starts_with("rustdesk_install_") && file_name.ends_with(".bat"))
+                    || (file_name.starts_with("vietdesk_install_") && file_name.ends_with(".bat"))
                 {
                     // Skip files modified within the last hour to avoid deleting files being downloaded
                     if let Ok(metadata) = std::fs::metadata(&path) {
@@ -4244,7 +4244,7 @@ pub fn message_box(text: &str) {
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect::<Vec<u16>>();
-    let caption = "RustDesk Output"
+    let caption = "VietDesk Output"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect::<Vec<u16>>();
@@ -4365,10 +4365,14 @@ pub fn is_service_running(service_name: &str) -> bool {
 }
 
 pub fn is_installed_daemon() -> bool {
+    is_service_registered(&crate::get_app_name())
+}
+
+// Không hỏi được trình quản lý service thì coi như có đăng ký.
+pub fn is_service_registered(service_name: &str) -> bool {
     const SERVICE_QUERY_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
-    let service_name = crate::get_app_name();
     let service = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-        .and_then(|manager| manager.open_service(&service_name, ServiceAccess::QUERY_STATUS));
+        .and_then(|manager| manager.open_service(service_name, ServiceAccess::QUERY_STATUS));
     match service {
         Ok(_) => true,
         Err(windows_service::Error::Winapi(error))

@@ -785,11 +785,13 @@ mod tests {
         // with no rendezvous server set, the public fallback is not one of ours
         Config::set_option("custom-rendezvous-server".to_string(), "".to_string());
         let fallback = Config::get_rendezvous_server();
-        let (fallback_host, _) = split_host_port(&fallback).unwrap();
-        assert_eq!(
-            check_ws(&fallback),
-            format!("wss://{}/ws/id", fallback_host)
-        );
+        // Build không có VIETDESK_MAY_CHU thì không có máy chủ dự phòng nào.
+        if let Some((fallback_host, _)) = split_host_port(&fallback) {
+            assert_eq!(
+                check_ws(&fallback),
+                format!("wss://{}/ws/id", fallback_host)
+            );
+        }
         Config::set_options(options);
     }
     // A server-to-client frame is unmasked, so it can be put on the wire by hand: the header alone,

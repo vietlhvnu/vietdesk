@@ -476,10 +476,14 @@ impl Client {
             crate::get_rendezvous_server(1_000).await
         } else {
             if other_server == PUBLIC_SERVER {
+                let Some(first) = RENDEZVOUS_SERVERS.first() else {
+                    bail!("server_not_configured_tip");
+                };
                 (
-                    check_port(RENDEZVOUS_SERVERS[0], RENDEZVOUS_PORT),
-                    RENDEZVOUS_SERVERS[1..]
+                    check_port(*first, RENDEZVOUS_PORT),
+                    RENDEZVOUS_SERVERS
                         .iter()
+                        .skip(1)
                         .map(|x| x.to_string())
                         .collect(),
                     true,
@@ -488,6 +492,9 @@ impl Client {
                 (check_port(other_server, RENDEZVOUS_PORT), Vec::new(), true)
             }
         };
+        if rendezvous_server.is_empty() {
+            bail!("server_not_configured_tip");
+        }
 
         // Same relay gate as the v6 socket below: under any forced relay the v6 punch cannot
         // be used, so probing v6 reachability is wasted work on every such connection.

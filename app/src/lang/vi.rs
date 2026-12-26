@@ -560,7 +560,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("2FA code must be 6 digits.", "Mã 2FA phải có 6 chữ số."),
         ("Multiple Windows sessions found", "Tìm thấy nhiều phiên Windows"),
         ("Please select the session you want to connect to", "Chọn phiên bạn muốn kết nối"),
-        ("powered_by_me", "Cung cấp bởi tôi"),
+        ("powered_by_me", "Dựa trên RustDesk"),
         ("outgoing_only_desk_tip", "Chỉ cho phép kết nối đi."),
         ("preset_password_warning", "Cảnh báo mật khẩu thiết lập sẵn"),
         ("Security Alert", "Cảnh báo bảo mật"),
@@ -834,5 +834,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "Bật đầu vào Unicode"),
         ("unicode-input-tip", "Thu nhận văn bản Unicode do các công cụ như KeePassXC Auto-Type gửi đến. Yêu cầu nguồn đầu vào 1."),
         ("Remote terminal access requires an active desktop session", "Cần có một phiên màn hình nền đang hoạt động để truy cập terminal từ xa"),
+        ("server_not_configured_tip", "Chưa có máy chủ. Hãy nhập máy chủ ID/Chuyển tiếp."),
+        ("Source code", "Mã nguồn"),
     ].iter().cloned().collect();
 }

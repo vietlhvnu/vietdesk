@@ -108,6 +108,12 @@ const String kOptionEnableHwcodec = "enable-hwcodec";
 const String kOptionAllowAutoRecordIncoming = "allow-auto-record-incoming";
 const String kOptionAllowAutoRecordOutgoing = "allow-auto-record-outgoing";
 const String kOptionAllowDrmCapture = "allow-drm-capture";
+
+/// Địa chỉ mã nguồn công khai của VietDesk. Để rỗng thì ẩn nút "Mã nguồn".
+const String kVietDeskSourceUrl = 'https://github.com/vietlhvnu/vietdesk';
+
+/// Phiên bản lõi RustDesk mà VietDesk dựa trên.
+const String kCoreVersion = '1.5.5';
 const String kOptionHideRecordingButton = "hide-recording-button";
 const String kOptionVideoSaveDirectory = "video-save-directory";
 const String kOptionAccessMode = "access-mode";

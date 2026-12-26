@@ -1587,6 +1587,11 @@ pub async fn change_id_shared_(id: String, old_id: String) -> &'static str {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let rendezvous_servers = Config::get_rendezvous_servers();
 
+    // Không có máy chủ để kiểm trùng thì không được đổi ID.
+    if rendezvous_servers.is_empty() {
+        return "server_not_configured_tip";
+    }
+
     let mut futs = Vec::new();
     let err: Arc<Mutex<&str>> = Default::default();
     for rendezvous_server in rendezvous_servers {

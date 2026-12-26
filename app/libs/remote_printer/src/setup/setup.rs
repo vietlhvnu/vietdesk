@@ -36,10 +36,8 @@ fn get_driver_inf_abs_path() -> ResultType<PathBuf> {
 // Calling this function from a thread that manages interaction with the user interface could make the application appear to be unresponsive.
 // Steps:
 // 1. Add the local port.
-// 2. Check if the driver is installed.
-//    Uninstall the existing driver if it is installed.
-//    We should not check the driver version because the driver is deployed with the application.
-//    It's better to uninstall the existing driver and install the driver from the application.
+// 2. Install the driver only if it is missing. The driver name is shared with RustDesk, so an
+//    existing one is reused: reinstalling it would break the RustDesk printer on the same machine.
 // 3. Add the printer.
 pub fn install_update_printer(app_name: &str) -> ResultType<()> {
     let printer_name = crate::get_printer_name(app_name);
@@ -60,16 +58,9 @@ pub fn install_update_printer(app_name: &str) -> ResultType<()> {
 
     check_add_local_port(&rd_printer_port)?;
 
-    let should_install_driver = match get_installed_driver_version(&rd_printer_driver_name)? {
-        Some(_version) => {
-            delete_printer(&rd_printer_name)?;
-            allow_err!(uninstall_driver(&rd_printer_driver_name));
-            true
-        }
-        None => true,
-    };
-
-    if should_install_driver {
+    if get_installed_driver_version(&rd_printer_driver_name)?.is_some() {
+        delete_printer(&rd_printer_name)?;
+    } else {
         allow_err!(install_driver(&rd_printer_driver_name, inf_file.as_ptr()));
     }
 
@@ -78,7 +69,8 @@ pub fn install_update_printer(app_name: &str) -> ResultType<()> {
     Ok(())
 }
 
-pub fn uninstall_printer(app_name: &str) {
+/// `keep_driver`: còn RustDesk trên máy thì chỉ xoá máy in và cổng của mình.
+pub fn uninstall_printer(app_name: &str, keep_driver: bool) {
     let printer_name = crate::get_printer_name(app_name);
     let driver_name = crate::get_driver_name();
     let port = crate::get_port_name(app_name);
@@ -89,6 +81,8 @@ pub fn uninstall_printer(app_name: &str) {
     let _lock = SETUP_MTX.lock().unwrap();
 
     allow_err!(delete_printer(&rd_printer_name));
-    allow_err!(uninstall_driver(&rd_printer_driver_name));
+    if !keep_driver {
+        allow_err!(uninstall_driver(&rd_printer_driver_name));
+    }
     allow_err!(check_delete_local_port(&rd_printer_port));
 }

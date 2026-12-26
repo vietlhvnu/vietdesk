@@ -1,11 +1,11 @@
 [Desktop Entry]
-Name=RustDesk
+Name=VietDesk
 NoDisplay=true
-MimeType=x-scheme-handler/rustdesk;
-TryExec=rustdesk
-Exec=rustdesk %u
-Icon=rustdesk
+MimeType=x-scheme-handler/vietdesk;
+TryExec=vietdesk
+Exec=vietdesk %u
+Icon=vietdesk
 Terminal=false
 Type=Application
 StartupNotify=false
-StartupWMClass=rustdesk
+StartupWMClass=vietdesk

@@ -1,0 +1,353 @@
+# Build VietDesk cho macOS (.dmg ký ad-hoc) và iOS (.ipa chưa ký). Chỉ chạy tay.
+# Bước và phiên bản công cụ bám app/.github/workflows/flutter-build.yml (1.5.5) và bridge.yml.
+# Hướng dẫn cài: build/apple/CAI-DAT.md
+name: VietDesk Apple
+
+on:
+  workflow_dispatch:
+    inputs:
+      # Mặc định TẮT: artifact của kho công khai thì ai có tài khoản GitHub cũng tải được, mà địa chỉ
+      # máy chủ và khoá công khai nhúng trong tệp chạy đọc ra được. Muốn nhúng: tạo hai secret
+      # VIETDESK_MAY_CHU, VIETDESK_KHOA (Settings > Secrets and variables > Actions) rồi bật ô này.
+      nhung_may_chu:
+        description: "Nhúng địa chỉ máy chủ riêng vào bản build (artifact kho công khai ai cũng tải được)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  VERSION: "1.5.5"
+  CARGO_EXPAND_VERSION: "1.0.95"
+  FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
+  RUST_VERSION: "1.75" # bridge và iOS
+  MAC_RUST_VERSION: "1.81" # macOS: cidre đòi 1.81
+  FLUTTER_VERSION: "3.24.5" # macOS x86_64 và iOS
+  FLUTTER_MACOS_ARM_VERSION: "3.44.9" # macOS arm64
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  VCPKG_BINARY_SOURCES: "clear"
+
+defaults:
+  run:
+    shell: bash
+    working-directory: app
+
+jobs:
+  bridge:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { flutter-version: "3.22.3", artifact-name: "bridge-artifact" }
+          - { flutter-version: "3.44.9", artifact-name: "bridge-artifact-flutter-3.44" }
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      # app/ là thư mục con của kho: `git apply` chạy trong thư mục con sẽ LẶNG LẼ bỏ qua bản vá
+      # (đường dẫn tính từ gốc kho). Biến app/ thành gốc git tạm trên runner để bản vá ăn.
+      - name: Coi app/ là gốc git cho các bản vá
+        run: git init -q
+
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ca-certificates clang cmake curl gcc git g++ libclang-dev \
+            libgtk-3-dev llvm-dev nasm ninja-build pkg-config wget
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-unknown-linux-gnu
+          components: "rustfmt"
+
+      - name: Install flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ matrix.flutter-version }}
+
+      - name: Install flutter rust bridge deps
+        run: |
+          cargo install cargo-expand --version "$CARGO_EXPAND_VERSION" --locked
+          cargo install flutter_rust_bridge_codegen --version "$FLUTTER_RUST_BRIDGE_VERSION" --features "uuid" --locked
+          if [ "${{ matrix.flutter-version }}" = "3.22.3" ]; then
+            sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
+            git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
+          else
+            bash .github/patches/apply_flutter_3.44_source_patches.sh
+          fi
+          cd flutter && flutter pub get --enforce-lockfile
+
+      - name: Run flutter rust bridge
+        run: |
+          ~/.cargo/bin/flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart --c-output ./flutter/macos/Runner/bridge_generated.h
+          cp ./flutter/macos/Runner/bridge_generated.h ./flutter/ios/Runner/bridge_generated.h
+
+      - name: Upload bridge
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.artifact-name }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            app/src/bridge_generated.rs
+            app/src/bridge_generated.io.rs
+            app/flutter/lib/generated_bridge.dart
+            app/flutter/lib/generated_bridge.freezed.dart
+            app/flutter/macos/Runner/bridge_generated.h
+            app/flutter/ios/Runner/bridge_generated.h
+
+  macos:
+    name: macos ${{ matrix.arch }}
+    needs: [bridge]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, target: x86_64-apple-darwin, os: macos-26-intel, xcode-arch: x86_64, features: "hwcodec,flutter,unix-file-copy-paste" }
+          - { arch: aarch64, target: aarch64-apple-darwin, os: macos-26, xcode-arch: arm64, features: "hwcodec,flutter,unix-file-copy-paste,screencapturekit" }
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Coi app/ là gốc git cho các bản vá
+        run: git init -q
+
+      - name: Kiểm secret khi bật nhúng máy chủ
+        if: ${{ inputs.nhung_may_chu }}
+        env:
+          CO_MAY_CHU: ${{ secrets.VIETDESK_MAY_CHU != '' }}
+          CO_KHOA: ${{ secrets.VIETDESK_KHOA != '' }}
+        run: |
+          [ "$CO_MAY_CHU" = "true" ] && [ "$CO_KHOA" = "true" ] || { echo "::error::Thiếu secret VIETDESK_MAY_CHU hoặc VIETDESK_KHOA"; exit 1; }
+
+      # KHÔNG `brew install llvm`: Homebrew hết bản dựng sẵn cho máy Intel nên sẽ tự biên dịch LLVM tới hết giờ.
+      # bindgen dùng libclang của Xcode (bản gốc cũng đã gỡ: rustdesk f73f58cc0a).
+      - name: Install build runtime
+        run: command -v pkg-config >/dev/null || brew install pkg-config
+
+      - name: Install NASM
+        # NASM 2.x: bản 3.x của brew không build được aom trên x86_64.
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO --retry 3 --max-time 300 https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
+          unzip -q nasm-2.16.03-macosx.zip
+          sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
+
+      - name: Install flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ matrix.arch == 'aarch64' && env.FLUTTER_MACOS_ARM_VERSION || env.FLUTTER_VERSION }}
+
+      - name: Keep CocoaPods for Flutter 3.44 (arm64)
+        if: ${{ matrix.arch == 'aarch64' }}
+        run: flutter config --no-enable-swift-package-manager
+
+      - name: Patch flutter (x86_64)
+        if: ${{ matrix.arch == 'x86_64' }}
+        run: |
+          patch_file="$PWD/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          cd "$(dirname "$(dirname "$(which flutter)")")"
+          git apply "$patch_file"
+          grep -q 'bool _enableFilter = false;' packages/flutter/lib/src/material/dropdown_menu.dart # sai thư mục thì git apply im lặng bỏ qua
+
+      - name: Workaround for flutter issue 133533
+        run: |
+          cd "$(dirname "$(which flutter)")"
+          sed -i -e 's/_setFramesEnabledState(false);/\/\/_setFramesEnabledState(false);/g' ../packages/flutter/lib/src/scheduler/binding.dart
+          grep -n '//_setFramesEnabledState(false);' ../packages/flutter/lib/src/scheduler/binding.dart
+
+      - name: Patch sources for Flutter 3.44 (arm64)
+        if: ${{ matrix.arch == 'aarch64' }}
+        run: |
+          brew install gnu-sed
+          export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
+          bash .github/patches/apply_flutter_3.44_source_patches.sh
+
+      - name: Get Flutter packages (lockfile enforced)
+        run: cd flutter && flutter pub get --enforce-lockfile
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.MAC_RUST_VERSION }}
+          targets: ${{ matrix.target }}
+          components: "rustfmt"
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ matrix.arch == 'aarch64' && 'bridge-artifact-flutter-3.44' || 'bridge-artifact' }}
+          path: app
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Install vcpkg dependencies
+        run: |
+          if ! "$VCPKG_ROOT/vcpkg" install --x-install-root="$VCPKG_ROOT/installed"; then
+            find "$VCPKG_ROOT/buildtrees" -name '*.log' -exec tail -n 80 {} +
+            exit 1
+          fi
+
+      - name: Mốc macOS tối thiểu
+        run: |
+          if [ "${{ matrix.arch }}" = "aarch64" ]; then
+            min=12.3
+            sed -i '' -e "s/platform :osx, '.*'/platform :osx, '$min'/" flutter/macos/Podfile
+            sed -i '' -e "s/osx_minimum_system_version = \"[0-9.]*\"/osx_minimum_system_version = \"$min\"/" Cargo.toml
+            sed -i '' -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9.]*;/MACOSX_DEPLOYMENT_TARGET = $min;/" flutter/macos/Runner.xcodeproj/project.pbxproj
+          else
+            min=10.14
+          fi
+          echo "MACOSX_DEPLOYMENT_TARGET=$min" >> "$GITHUB_ENV"
+
+      # Không gọi build.py: build_flutter_dmg của nó còn trỏ vào RustDesk.app. Các bước dưới làm đúng việc đó.
+      - name: Build lõi Rust
+        env:
+          VIETDESK_MAY_CHU: ${{ inputs.nhung_may_chu && secrets.VIETDESK_MAY_CHU || '' }}
+          VIETDESK_KHOA: ${{ inputs.nhung_may_chu && secrets.VIETDESK_KHOA || '' }}
+        run: |
+          cargo build --locked --features "${{ matrix.features }}" --release
+          cp target/release/liblibrustdesk.dylib target/release/librustdesk.dylib
+
+      - name: Build app Flutter
+        env:
+          FLUTTER_XCODE_ARCHS: ${{ matrix.xcode-arch }}
+          FLUTTER_XCODE_ONLY_ACTIVE_ARCH: "YES"
+        run: |
+          cd flutter && flutter build macos --release
+          cp -f ../target/release/service build/macos/Build/Products/Release/VietDesk.app/Contents/MacOS/
+
+      - name: Ký ad-hoc và kiểm gói
+        timeout-minutes: 10
+        run: |
+          app=flutter/build/macos/Build/Products/Release/VietDesk.app
+          # Không bật hardened runtime: chữ ký ad-hoc không có Team ID, bật lên thì framework không nạp được.
+          codesign --force --sign - "$app/Contents/MacOS/service"
+          codesign --force --deep --sign - --entitlements flutter/macos/Runner/Release.entitlements "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          doc() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Contents/Info.plist"; }
+          [ "$(doc CFBundleIdentifier)" = "vn.settle.vietdesk" ]
+          [ "$(doc CFBundleName)" = "VietDesk" ]
+          [ "$(doc CFBundleShortVersionString)" = "$VERSION" ]
+          [ "$(lipo -archs "$app/Contents/MacOS/VietDesk")" = "${{ matrix.xcode-arch }}" ]
+          [ "$("$app/Contents/MacOS/VietDesk" --version)" = "$VERSION" ]
+
+      - name: Đóng .dmg
+        timeout-minutes: 15
+        run: |
+          mkdir dmg
+          ditto flutter/build/macos/Build/Products/Release/VietDesk.app dmg/VietDesk.app
+          ln -s /Applications dmg/Applications
+          # hdiutil trên runner thỉnh thoảng báo "Resource busy"; thử lại để khỏi mất cả lượt build.
+          dong() { hdiutil create -volname VietDesk -srcfolder dmg -format UDZO -ov "VietDesk-$VERSION-${{ matrix.arch }}.dmg"; }
+          dong || { sleep 15; dong; } || { sleep 45; dong; }
+
+      - name: Upload .dmg
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: VietDesk-macos-${{ matrix.arch }}
+          path: app/VietDesk-*.dmg
+          retention-days: 7
+          if-no-files-found: error
+
+  ios:
+    needs: [bridge]
+    runs-on: macos-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Kiểm secret khi bật nhúng máy chủ
+        if: ${{ inputs.nhung_may_chu }}
+        env:
+          CO_MAY_CHU: ${{ secrets.VIETDESK_MAY_CHU != '' }}
+          CO_KHOA: ${{ secrets.VIETDESK_KHOA != '' }}
+        run: |
+          [ "$CO_MAY_CHU" = "true" ] && [ "$CO_KHOA" = "true" ] || { echo "::error::Thiếu secret VIETDESK_MAY_CHU hoặc VIETDESK_KHOA"; exit 1; }
+
+      - name: Install dependencies
+        run: brew install nasm yasm
+
+      - name: Install flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Patch flutter
+        run: |
+          patch_file="$PWD/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          cd "$(dirname "$(dirname "$(which flutter)")")"
+          git apply "$patch_file"
+          grep -q 'bool _enableFilter = false;' packages/flutter/lib/src/material/dropdown_menu.dart # sai thư mục thì git apply im lặng bỏ qua
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Install vcpkg dependencies
+        run: |
+          if ! "$VCPKG_ROOT/vcpkg" install --triplet arm64-ios --x-install-root="$VCPKG_ROOT/installed"; then
+            find "$VCPKG_ROOT/buildtrees" -name '*.log' -exec tail -n 80 {} +
+            exit 1
+          fi
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-apple-ios
+          components: "rustfmt"
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: app
+
+      - name: Build lõi Rust
+        env:
+          VIETDESK_MAY_CHU: ${{ inputs.nhung_may_chu && secrets.VIETDESK_MAY_CHU || '' }}
+          VIETDESK_KHOA: ${{ inputs.nhung_may_chu && secrets.VIETDESK_KHOA || '' }}
+        run: cargo build --locked --features flutter,hwcodec --release --target aarch64-apple-ios --lib
+
+      # `flutter build ipa --no-codesign` chỉ ra .xcarchive, nên tự đóng Payload/ thành .ipa.
+      - name: Build app và đóng .ipa chưa ký
+        run: |
+          (cd flutter && flutter pub get --enforce-lockfile && flutter build ios --release --no-codesign)
+          app=flutter/build/ios/iphoneos/Runner.app
+          doc() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Info.plist"; }
+          [ "$(doc CFBundleIdentifier)" = "vn.settle.vietdesk" ]
+          [ "$(doc CFBundleDisplayName)" = "VietDesk" ]
+          [ "$(doc CFBundleShortVersionString)" = "$VERSION" ]
+          mkdir -p ipa/Payload
+          ditto "$app" ipa/Payload/Runner.app
+          (cd ipa && zip -qry "../VietDesk-$VERSION-ios-unsigned.ipa" Payload)
+
+      - name: Upload .ipa
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: VietDesk-ios-unsigned
+          path: app/VietDesk-*.ipa
+          retention-days: 7
+          if-no-files-found: error
