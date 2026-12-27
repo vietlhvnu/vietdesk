@@ -2,7 +2,7 @@
 # Cài VietDesk cạnh RustDesk, không sửa gì của RustDesk. Chạy: sudo bash vietdesk-cai/cai.sh
 # Lùi lại: sudo bash vietdesk-cai/lui.sh
 set -euo pipefail
-[ "$(id -u)" = 0 ] || { echo "Cần chạy bằng sudo."; exit 1; }
+[ "$(id -u)" = 0 ] && [ "${SUDO_UID:-0}" != 0 ] || { echo "Cần chạy bằng sudo từ tài khoản thường."; exit 1; }
 # Thư mục này là của người dùng thường. Root chỉ chạy bản chép ở thư mục của root, để không ai đổi được mã
 # giữa chừng; kiem.sh và mọi lần ghi vào thư mục này thì chạy bằng chính người dùng đó.
 if [ "${1:-}" != --tu ]; then
@@ -21,7 +21,7 @@ HAN=${HAN:-90}
 noi() { printf '\n== %s\n' "$*"; }
 # $1 = PID của RustDesk trước khi cài, 0 là đã tắt hẳn từ trước
 anh_huong() { [ "$(systemctl show rustdesk -p MainPID --value)" != "$1" ] || { [ "$1" != 0 ] && ! systemctl is-active -q rustdesk; }; }
-NGUOI=$(stat -c %U "$D")
+NGUOI=$SUDO_USER # không hỏi chủ của $D: người dùng tráo được thư mục đó
 kiem() { runuser -u "$NGUOI" -- bash "$D/kiem.sh" "$@"; }
 ghi() { runuser -u "$NGUOI" -- tee "$D/$1" >/dev/null; }
 

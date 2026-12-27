@@ -3,7 +3,7 @@
 #   sudo bash vietdesk-cai/nang-cap.sh       lên bản vá quyền thư mục; không chạy ổn định thì tự quay về bản cũ
 #   sudo bash vietdesk-cai/nang-cap.sh cu    quay về bản cũ, tức bản I420 cài trước đó
 set -euo pipefail
-[ "$(id -u)" = 0 ] || { echo "Cần chạy bằng sudo."; exit 1; }
+[ "$(id -u)" = 0 ] && [ "${SUDO_UID:-0}" != 0 ] || { echo "Cần chạy bằng sudo từ tài khoản thường."; exit 1; }
 # Thư mục này là của người dùng thường. Root chỉ chạy bản chép ở thư mục của root, để không ai đổi được mã
 # giữa chừng; kiem.sh và mọi lần ghi vào thư mục này thì chạy bằng chính người dùng đó.
 if [ "${1:-}" != --tu ]; then
@@ -20,7 +20,7 @@ CU=vietdesk-1.5.5-i420.deb; SHA_CU=85134399e17530c24880542818e2b4d2849c42d24038b
 HAN=${HAN:-60}; NHAT_KY=/var/log/vietdesk-nang-cap.log
 
 noi() { printf '\n== %s\n' "$*"; }
-NGUOI=$(stat -c %U "$D")
+NGUOI=$SUDO_USER # không hỏi chủ của $D: người dùng tráo được thư mục đó
 kiem() { runuser -u "$NGUOI" -- bash "$D/kiem.sh" "$@"; }
 ghi() { runuser -u "$NGUOI" -- tee "$D/$1" >/dev/null; }
 tinh_trang() {
