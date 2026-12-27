@@ -54,6 +54,8 @@ chuan_bi_cay() {
   # Nguồn trên /mnt/* báo mọi tệp 0777: đặt lại quyền để gói cài không có tệp ai cũng ghi được.
   rsync -a --chmod=D755,F644 --delete --exclude=.git --exclude=/target --exclude=/flutter/build --exclude=.dart_tool \
     --exclude=/third_party/libdrmtap --exclude=/flutter/android/.gradle "$nguon/" "$cay/"
+  # build.rs sinh src/version.rs ngay trong cây, rsync vừa xoá nó; cargo chỉ sinh lại khi build.rs mới hơn.
+  [ -f "$cay/src/version.rs" ] || touch "$cay/build.rs"
   # Nguồn chép từ Windows có thể mang CRLF làm hỏng shell script.
   find "$cay" -path "$cay/target" -prune -o -name '*.sh' -type f -exec sed -i 's/\r$//' {} +
   find "$cay" -path "$cay/target" -prune -o -type f \( -name '*.sh' -o -name '*.py' -o -name gradlew -o -path "$cay/res/DEBIAN/*" \) -exec chmod 755 {} +
