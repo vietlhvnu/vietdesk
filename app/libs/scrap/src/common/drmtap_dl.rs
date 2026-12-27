@@ -160,6 +160,10 @@ type FnPlaneRotation = unsafe extern "C" fn(*mut drmtap_ctx, *mut u32) -> c_int;
 /// the reduced fraction `*num / *den` of its current mode. 0 on success; `-ENODATA` for a CRTC
 /// with no mode; `-ENOENT` with none to pick; `-EINVAL` on a null argument.
 type FnCrtcRefresh = unsafe extern "C" fn(*mut drmtap_ctx, *mut u64, *mut u64) -> c_int;
+/// `drmtap_drm_fd`: the DRM fd the context reads with, which stays the context's own.
+type FnDrmFd = unsafe extern "C" fn(*mut drmtap_ctx) -> c_int;
+/// `drmtap_gpu_driver`: the kernel driver's name, owned by the context, or NULL.
+type FnGpuDriver = unsafe extern "C" fn(*mut drmtap_ctx) -> *const c_char;
 type FnConvertDmabuf =
     unsafe extern "C" fn(*mut drmtap_ctx, *const drmtap_dmabuf_desc, *mut drmtap_frame_info) -> c_int;
 type FnGrabPacket = unsafe extern "C" fn(*mut drmtap_ctx, *mut drmtap_packet) -> c_int;
@@ -199,6 +203,9 @@ pub struct DrmtapLib {
     /// Optional: it only exists from libdrmtap 0.5.9. Absent means the producer takes the
     /// whole-hertz refresh of the enumeration as its pacing floor.
     pub crtc_refresh: Option<FnCrtcRefresh>,
+    /// Optional, both or none. Absent means the producer cannot see the flips of its CRTC and
+    /// grabs on a timer (`DrmReader::watch_flips`).
+    pub card: Option<(FnDrmFd, FnGpuDriver)>,
     /// Optional: grab, release and convert of libdrmtap 0.6.0, all three or none. Absent means
     /// frames travel as one `drmtap_dmabuf_desc`, as before.
     pub packet: Option<(FnGrabPacket, FnPacketRelease, FnConvertPacket)>,
@@ -253,6 +260,7 @@ impl DrmtapLib {
             render_node: None,
             plane_rotation: Some(plane_rotation),
             crtc_refresh: None,
+            card: None,
             packet: None,
             version: (0, 5, 8),
         }
@@ -409,6 +417,9 @@ impl DrmtapLib {
                 lib.get(b"drmtap_plane_rotation").ok().map(|s| *s);
             let crtc_refresh: Option<FnCrtcRefresh> =
                 lib.get(b"drmtap_crtc_refresh").ok().map(|s| *s);
+            let drm_fd: Option<FnDrmFd> = lib.get(b"drmtap_drm_fd").ok().map(|s| *s);
+            let gpu_driver: Option<FnGpuDriver> =
+                lib.get(b"drmtap_gpu_driver").ok().map(|s| *s);
             let packet = (|| {
                 if abi_level < 2 {
                     return None;
@@ -495,6 +506,7 @@ impl DrmtapLib {
                 render_node,
                 plane_rotation,
                 crtc_refresh,
+                card: drm_fd.zip(gpu_driver),
                 packet,
                 version: (major, minor, patch),
             })

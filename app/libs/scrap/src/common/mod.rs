@@ -19,6 +19,8 @@ cfg_if! {
                 pub mod drm_reader;
                 #[cfg(all(target_os = "linux", feature = "drm"))]
                 pub mod drm_render;
+                #[cfg(all(target_os = "linux", feature = "drm"))]
+                pub mod drm_watch;
                 pub use self::linux::*;
                 pub use self::wayland::set_map_err;
                 pub use self::x11::PixelBuffer;
@@ -133,6 +135,12 @@ pub trait TraitCapturer {
     // We doesn't support
     #[cfg(not(any(target_os = "ios")))]
     fn frame<'a>(&'a mut self, timeout: std::time::Duration) -> std::io::Result<Frame<'a>>;
+
+    /// Whether `frame` itself keeps its caller to one frame per `timeout`, so that a sleep between
+    /// two calls would only make the next picture late.
+    fn paces_itself(&self) -> bool {
+        false
+    }
 
     #[cfg(windows)]
     fn is_gdi(&self) -> bool;

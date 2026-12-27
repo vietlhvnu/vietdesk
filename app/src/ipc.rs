@@ -29,7 +29,7 @@ pub use ipc_drm::{start_drm, DmabufDesc, DrmDisplayInfo};
 #[cfg(all(target_os = "linux", feature = "drm"))]
 pub(crate) use ipc_drm::DrmConn;
 #[cfg(all(target_os = "linux", feature = "drm"))]
-pub(crate) use ipc_drm::connect_drm;
+pub(crate) use ipc_drm::{connect_drm, Pacer};
 
 use crate::{
     common::{is_server, CheckTestNatType},
@@ -565,6 +565,10 @@ pub enum Data {
         need_cpu: bool,
         #[serde(default)]
         no_packet: bool,
+        /// Grab at the compositor's flips where they can be seen (`DmabufDesc::at_flips` says
+        /// whether they are), not on a timer.
+        #[serde(default)]
+        follow_flips: bool,
     },
     /// Service -> client: the enumerated DRM displays (sent once, before frames).
     #[cfg(all(target_os = "linux", feature = "drm"))]

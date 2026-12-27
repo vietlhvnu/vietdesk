@@ -1024,7 +1024,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         let elapsed = now.elapsed();
         // may need to enable frame(timeout)
         log::trace!("{:?} {:?}", time::Instant::now(), elapsed);
-        if elapsed < spf {
+        if elapsed < spf && !c.paces_itself() {
             std::thread::sleep(spf - elapsed);
         }
     }

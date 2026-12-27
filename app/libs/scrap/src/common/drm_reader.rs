@@ -1,5 +1,6 @@
 // Service-side DRM/KMS read engine, in the ROOT `--service`: libdrmtap reads the scanout in-process (direct mode). The DRM_DEVICE env is not consulted here.
 
+use super::drm_watch::{PlaneWatch, Scanout};
 use super::drmtap_dl::{
     self, drmtap_config, drmtap_ctx, drmtap_cursor_info, drmtap_device, drmtap_display,
     drmtap_dmabuf_desc, drmtap_frame_info, drmtap_packet, DrmtapLib,
@@ -367,10 +368,18 @@ pub(super) fn device_under_dev_dri(path: &str) -> Option<std::path::PathBuf> {
     }
 }
 
+/// Kernel drivers whose flips the capture follows. KMS names a framebuffer as on screen from the
+/// commit on, which can be before the GPU has drawn it, so a grab right after a flip relies on the
+/// converter's read waiting for the compositor's write (implicit fencing). Checked on i915 only.
+const FLIP_DRIVERS: [&str; 1] = ["i915"];
+
 /// An open DRM read context. Not Send/Sync deliberately (the raw ctx is used on one thread).
 pub struct DrmReader {
     lib: &'static DrmtapLib,
     ctx: *mut drmtap_ctx,
+    crtc_id: u32,
+    /// Set by `watch_flips`.
+    watch: Option<PlaneWatch>,
     buf: Vec<u8>,
     /// Last provenance reported by THIS reader, for the one-shot log. Per reader and not global:
     /// several readers run at once, one per captured display, and their provenance can legitimately
@@ -418,6 +427,8 @@ impl DrmReader {
             last_provenance: -1,
             lib,
             ctx,
+            crtc_id,
+            watch: None,
             buf: Vec::new(),
             last_plane_rotation: None,
         })
@@ -556,6 +567,35 @@ impl DrmReader {
         // SAFETY: self.ctx is a live context and both outputs outlive the call.
         let rc = unsafe { f(self.ctx, &mut num, &mut den) };
         (rc == 0 && num != 0 && den != 0).then_some((num, den))
+    }
+
+    /// Make `scanout` answer. False where a capture has to keep its timer: a library without the
+    /// calls, a driver outside FLIP_DRIVERS, or planes the kernel does not describe.
+    pub fn watch_flips(&mut self) -> bool {
+        self.watch = self.lib.card.and_then(|(drm_fd, gpu_driver)| {
+            // SAFETY: self.ctx is a live context, and it owns the name for as long as it lives.
+            let driver = unsafe {
+                let name = gpu_driver(self.ctx);
+                if name.is_null() {
+                    return None;
+                }
+                std::ffi::CStr::from_ptr(name).to_str().ok()?
+            };
+            if !FLIP_DRIVERS.contains(&driver) {
+                return None;
+            }
+            // SAFETY: self.ctx is a live context.
+            PlaneWatch::new(unsafe { drm_fd(self.ctx) }, self.crtc_id)
+        });
+        self.watch.is_some()
+    }
+
+    /// The framebuffers this reader's CRTC scans out, read now: they change with every flip.
+    /// `None` without a successful `watch_flips`, or when the kernel stops answering.
+    pub fn scanout(&self) -> Option<Scanout> {
+        let (drm_fd, _) = self.lib.card?;
+        // SAFETY: self.ctx is a live context; the fd stays its own.
+        self.watch.as_ref()?.scanout(unsafe { drm_fd(self.ctx) })
     }
 
     fn read_plane_rotation(&mut self) -> Option<u32> {
@@ -1030,6 +1070,8 @@ mod crtc_refresh_tests {
         DrmReader {
             lib: Box::leak(Box::new(lib)),
             ctx: std::ptr::null_mut(),
+            crtc_id: 1,
+            watch: None,
             buf: Vec::new(),
             last_provenance: -1,
             last_plane_rotation: None,
@@ -1050,5 +1092,50 @@ mod crtc_refresh_tests {
         RC.store(0, Ordering::SeqCst);
         DEN.store(0, Ordering::SeqCst);
         assert_eq!(r.crtc_refresh(), None, "a zero denominator is no answer");
+    }
+
+    unsafe extern "C" fn no_fd(_: *mut drmtap_ctx) -> c_int {
+        -1
+    }
+    unsafe extern "C" fn i915(_: *mut drmtap_ctx) -> *const std::os::raw::c_char {
+        b"i915\0".as_ptr().cast()
+    }
+    unsafe extern "C" fn no_driver(_: *mut drmtap_ctx) -> *const std::os::raw::c_char {
+        std::ptr::null()
+    }
+
+    unsafe extern "C" fn amdgpu(_: *mut drmtap_ctx) -> *const std::os::raw::c_char {
+        b"amdgpu\0".as_ptr().cast()
+    }
+
+    /// Whatever is missing, the answer is the timer and never a failed capture.
+    #[test]
+    fn flips_that_cannot_be_seen_are_not_followed() {
+        for card in [None, Some((no_fd as _, i915 as _)), Some((no_fd as _, no_driver as _))] {
+            let mut lib = DrmtapLib::fake(grab_mapped, frame_release, grab_desc, plane_rotation);
+            lib.card = card;
+            let mut r = reader(false);
+            r.lib = Box::leak(Box::new(lib));
+            assert!(!r.watch_flips());
+            assert!(r.scanout().is_none());
+        }
+    }
+
+    /// A grab at the flip of a driver without implicit fencing could take a half-drawn picture.
+    #[test]
+    fn only_a_driver_with_implicit_fencing_is_asked_for_its_planes() {
+        static ASKED: AtomicI32 = AtomicI32::new(0);
+        unsafe extern "C" fn asked(_: *mut drmtap_ctx) -> c_int {
+            ASKED.fetch_add(1, Ordering::SeqCst);
+            -1
+        }
+        for (driver, times) in [(amdgpu as _, 0), (i915 as _, 1)] {
+            let mut lib = DrmtapLib::fake(grab_mapped, frame_release, grab_desc, plane_rotation);
+            lib.card = Some((asked, driver));
+            let mut r = reader(false);
+            r.lib = Box::leak(Box::new(lib));
+            r.watch_flips();
+            assert_eq!(ASKED.load(Ordering::SeqCst), times);
+        }
     }
 }

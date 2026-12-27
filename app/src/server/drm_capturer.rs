@@ -1,8 +1,8 @@
 // Unprivileged consumer of the root `--service`'s DRM/KMS capture stream: the service does the
 // privileged export (open + grab the scanout dma-buf fd), the EGL detile / RGBA convert runs here.
 
-use crate::ipc::{connect_drm, Data, DrmDisplayInfo};
-use hbb_common::{anyhow::anyhow, bail, log, tokio, ResultType};
+use crate::ipc::{connect_drm, Data, DrmDisplayInfo, Pacer};
+use hbb_common::{anyhow::anyhow, bail, config::Config, log, tokio, ResultType};
 use base::message_proto::DisplayInfo;
 use scrap::drm_render::RenderConverter;
 use scrap::drmtap_dl::drmtap_dmabuf_desc;
@@ -35,6 +35,9 @@ const MAX_REPEATS: u8 = 3;
 /// drop. Three of those ticks, so a producer paced at STILL_FPS in motion never reads as still.
 const STILL_AFTER: Duration = Duration::from_millis(100);
 const STILL_FPS: u8 = 30;
+/// A file of this name in the config directory keeps a capture on its timers, on both sides: the
+/// way back from following the flips without another install. Read when a capture starts.
+const TIMER_SWITCH: &str = "drm-timer";
 
 struct FrameSlot {
     // Row stride is `pixels.len() / height`, possibly padded; the format and the plane rotation
@@ -96,6 +99,10 @@ struct Shared {
     // 0 until the first frame() call, which keeps the producer on its old 33 ms tick.
     demand_fps: std::sync::atomic::AtomicU8,
     pace: Mutex<EncoderPace>,
+    // TIMER_SWITCH was there when the session started.
+    on_timer: bool,
+    // The last frame's `DmabufDesc::at_flips`.
+    at_flips: AtomicBool,
 }
 
 /// The encoder's own time per frame: from a frame() call that returned a frame to the next call,
@@ -113,8 +120,9 @@ struct EncoderPace {
 
 impl EncoderPace {
     /// The rate to ask the producer for at a frame() call at `now` with `spf`, the last frame
-    /// having been returned at `returned_at`.
-    fn demand(&mut self, now: Instant, returned_at: Instant, spf: Duration) -> u8 {
+    /// having been returned at `returned_at`. A producer `at_flips` leaves a still screen alone by
+    /// itself, and asking it for less would only delay the second picture after a pause.
+    fn demand(&mut self, now: Instant, returned_at: Instant, spf: Duration, at_flips: bool) -> u8 {
         if spf < self.spf {
             // The sample that spans the change holds the old sleep too.
             self.busy = None;
@@ -131,7 +139,7 @@ impl EncoderPace {
         self.last_call = Some(now);
         self.last_wait = Duration::ZERO;
         let demand = demand_fps_of(spf, self.busy);
-        if now.saturating_duration_since(returned_at) >= STILL_AFTER {
+        if !at_flips && now.saturating_duration_since(returned_at) >= STILL_AFTER {
             demand.min(STILL_FPS)
         } else {
             demand
@@ -196,6 +204,8 @@ pub struct IpcDrmCapturer {
     returned_at: Instant,
     // Repeats sent since the last new picture; see MAX_REPEATS.
     repeats: u8,
+    // Holds frame() to one frame per spf (`paces_itself`).
+    pacer: Pacer,
 }
 
 /// A list index is NOT an identity: `drm_enumerate_all_displays` concatenates per-card lists.
@@ -509,6 +519,8 @@ impl IpcDrmCapturer {
             cal_context: Mutex::new(None),
             demand_fps: std::sync::atomic::AtomicU8::new(0),
             pace: Mutex::new(EncoderPace::default()),
+            on_timer: Config::path(TIMER_SWITCH).exists(),
+            at_flips: AtomicBool::new(false),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel::<ResultType<(Vec<DrmDisplayInfo>, usize)>>();
@@ -571,6 +583,7 @@ impl IpcDrmCapturer {
                 spare: Vec::new(),
                 returned_at: Instant::now(),
                 repeats: 0,
+                pacer: Pacer::default(),
             },
             displays,
             wire_idx,
@@ -614,19 +627,30 @@ impl Drop for IpcDrmCapturer {
 }
 
 impl TraitCapturer for IpcDrmCapturer {
+    fn paces_itself(&self) -> bool {
+        !self.shared.on_timer
+    }
+
     fn frame<'a>(&'a mut self, timeout: Duration) -> io::Result<Frame<'a>> {
         // video_service passes its spf as the timeout: that, and how busy it is between calls, is
         // the rate the producer is asked for.
-        let demand =
-            self.shared
-                .pace
-                .lock()
-                .unwrap()
-                .demand(Instant::now(), self.returned_at, timeout);
+        let demand = self.shared.pace.lock().unwrap().demand(
+            Instant::now(),
+            self.returned_at,
+            timeout,
+            self.shared.at_flips.load(Ordering::Relaxed),
+        );
         self.shared.demand_fps.store(demand, Ordering::Relaxed);
-        let deadline = Instant::now() + timeout;
         let repeat = {
             let waited = WaitStamp(&self.shared.pace, Instant::now());
+            if self.paces_itself() {
+                // A picture goes to the encoder when it comes. This sleeps only for a producer
+                // that runs ahead of `timeout`, and then the newest one is taken.
+                if let Some(at) = self.pacer.opens_at(timeout / 2) {
+                    std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                }
+            }
+            let deadline = Instant::now() + timeout;
             let mut slot = self.shared.slot.lock().unwrap();
             loop {
                 if slot.latest.is_some() || slot.ended.is_some() {
@@ -745,12 +769,23 @@ impl TraitCapturer for IpcDrmCapturer {
         }
         self.repeats = if repeat { self.repeats + 1 } else { 0 };
         self.returned_at = Instant::now();
+        self.pacer.passed(self.returned_at, timeout, timeout / 2);
         Ok(Frame::PixelBuffer(PixelBuffer::new(
             &self.cur,
             self.cur_fmt,
             self.cur_w,
             self.cur_h,
         )))
+    }
+}
+
+/// Logs a change: how the service grabs is otherwise only in its own log, which root alone reads.
+fn note_at_flips(shared: &Shared, display: i32, at_flips: bool) {
+    if shared.at_flips.swap(at_flips, Ordering::Relaxed) != at_flips {
+        log::info!(
+            "drm: display {display}: pictures come {}",
+            if at_flips { "at the compositor's flips" } else { "on a timer" }
+        );
     }
 }
 
@@ -856,6 +891,7 @@ async fn recv_thread(
                 display: wire_idx as i32,
                 need_cpu,
                 no_packet: drm_no_packet(&our_key),
+                follow_flips: !shared.on_timer,
             },
             None,
         )
@@ -893,6 +929,7 @@ async fn recv_thread(
         };
         match msg {
             Data::DrmFrameDmabuf(desc) => {
+                note_at_flips(&shared, display, desc.at_flips);
                 if cal.is_some() {
                     on_cursor_plane(
                         &mut cal,
@@ -979,6 +1016,7 @@ async fn recv_thread(
                 plane_rotation,
                 cursor_pos,
             } => {
+                note_at_flips(&shared, display, false);
                 if cal.is_some() {
                     on_cursor_plane(
                         &mut cal,
@@ -2571,6 +2609,8 @@ mod drm_capturer_tests {
                 cal_context: Mutex::new(None),
                 demand_fps: std::sync::atomic::AtomicU8::new(0),
                 pace: Mutex::new(EncoderPace::default()),
+                on_timer: false,
+                at_flips: AtomicBool::new(false),
             }),
             stop: Arc::new(AtomicBool::new(false)),
             display: 0,
@@ -2587,6 +2627,7 @@ mod drm_capturer_tests {
             spare: Vec::new(),
             returned_at: Instant::now(),
             repeats: 0,
+            pacer: Pacer::default(),
         }
     }
 
@@ -2920,6 +2961,79 @@ mod drm_capturer_tests {
         std::thread::sleep(REPEAT_EVERY);
         put_frame_with(&c, w, h, None, &moved);
         assert!(c.frame(Duration::from_millis(50)).is_ok());
+    }
+
+    #[test]
+    fn a_picture_is_handed_over_when_it_comes_and_the_rate_is_held_on_average() {
+        let spf = Duration::from_millis(40);
+        let mut c = capturer_with(Some((1, 1)));
+        assert!(c.paces_itself());
+        // A producer about twice as fast as asked, every picture a new one.
+        let shared = c.shared.clone();
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let maker = {
+            let made = made.clone();
+            std::thread::spawn(move || {
+                for i in 0..50u8 {
+                    made.lock().unwrap().push(Instant::now());
+                    let mut slot = shared.slot.lock().unwrap();
+                    slot.publish(1, 1, Pixfmt::BGRA, None, vec![i, 0, 0, 255]);
+                    shared.cv.notify_one();
+                    drop(slot);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            })
+        };
+        let (start, mut taken) = (Instant::now(), 0u32);
+        while start.elapsed() < Duration::from_millis(900) {
+            if let Ok(Frame::PixelBuffer(pb)) = c.frame(spf) {
+                use scrap::TraitPixelBuffer;
+                let i = usize::from(pb.data()[0]);
+                // The producer may have made one more since.
+                assert!(i + 2 >= made.lock().unwrap().len(), "the newest picture");
+                taken += 1;
+            }
+        }
+        maker.join().unwrap();
+        // 900 ms at 40 ms, a hair faster than asked, and one more after the first.
+        assert!((15..=26).contains(&taken), "{taken} pictures");
+    }
+
+    #[test]
+    fn the_timer_switch_leaves_the_pacing_to_the_caller() {
+        let mut c = capturer_with(Some((1, 1)));
+        Arc::get_mut(&mut c.shared).unwrap().on_timer = true;
+        assert!(!c.paces_itself());
+        for i in 0..4 {
+            put_frame_with(&c, 1, 1, None, &[i, 0, 0, 255]);
+            let start = Instant::now();
+            assert!(c.frame(Duration::from_secs(1)).is_ok());
+            assert!(start.elapsed() < Duration::from_millis(300));
+        }
+    }
+
+    /// A picture that comes late is no work of the encoder.
+    #[test]
+    fn the_wait_for_a_picture_does_not_lower_the_demand() {
+        let pace = Mutex::new(EncoderPace::default());
+        let mut now = Instant::now();
+        for _ in 0..20 {
+            // 20 ms from call to call, 10 of them inside the wait.
+            let demand = pace.lock().unwrap().demand(now, now, Duration::from_secs(1) / 60, true);
+            assert_eq!(demand, 60);
+            drop(WaitStamp(&pace, Instant::now() - Duration::from_millis(10)));
+            now += Duration::from_millis(20);
+        }
+    }
+
+    #[test]
+    fn a_still_screen_lowers_the_demand_only_for_a_producer_on_a_timer() {
+        let spf = Duration::from_secs(1) / 60;
+        let (now, mut pace) = (Instant::now(), EncoderPace::default());
+        let long_ago = now - STILL_AFTER;
+        assert_eq!(pace.demand(now, long_ago, spf, false), STILL_FPS);
+        assert_eq!(pace.demand(now, long_ago, spf, true), 60);
+        assert_eq!(pace.demand(now, now, spf, false), 60);
     }
 
     #[test]

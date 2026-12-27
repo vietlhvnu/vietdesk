@@ -71,6 +71,10 @@ pub struct DmabufDesc {
     /// geometry fields above, and every fd of this message belongs to it, in order.
     #[serde(default)]
     pub packet: Vec<u8>,
+    /// The producer grabs at the compositor's flips and on its slow tick only: asked for a high
+    /// rate, it still leaves a still screen alone.
+    #[serde(default)]
+    pub at_flips: bool,
 }
 
 pub(crate) fn drm_ipc_path() -> String {
@@ -172,6 +176,7 @@ mod cursor_pos_tests {
             plane_rotation: None,
             cursor_pos: None,
             packet: Vec::new(),
+            at_flips: false,
         }
     }
 
@@ -972,7 +977,7 @@ async fn handle_drm_conn(stream: Connection) -> ResultType<()> {
     };
 
     let (frame_tx, mut frame_rx) = tokio::sync::mpsc::channel::<DrmProducerMsg>(2);
-    let (crtc_tx, crtc_rx) = std::sync::mpsc::channel::<(String, u32, bool, bool)>();
+    let (crtc_tx, crtc_rx) = std::sync::mpsc::channel::<CaptureRequest>();
     let stop = Arc::new(AtomicBool::new(false));
     let _stop_guard = DrmStopGuard(stop.clone());
     let worker_stop = stop.clone();
@@ -1003,15 +1008,17 @@ async fn handle_drm_conn(stream: Connection) -> ResultType<()> {
     };
     conn.send_msg(&Data::DrmDisplayList(displays.clone()), None).await?;
 
-    let (display_idx, need_cpu, no_packet) = match conn.recv_msg_timeout2(10_000).await {
+    let (display_idx, need_cpu, no_packet, follow_flips) = match conn.recv_msg_timeout2(10_000).await
+    {
         Some(Ok((
             Data::DrmStart {
                 display,
                 need_cpu,
                 no_packet,
+                follow_flips,
             },
             _fd,
-        ))) => (display, need_cpu, no_packet),
+        ))) => (display, need_cpu, no_packet, follow_flips),
         Some(Ok((_, _fd))) => {
             log::info!("drm: peer sent something other than DrmStart in the handshake; closing");
             return Ok(());
@@ -1032,7 +1039,13 @@ async fn handle_drm_conn(stream: Connection) -> ResultType<()> {
         return Ok(());
     }
     if crtc_tx
-        .send((target_device, target_crtc, need_cpu, no_packet))
+        .send(CaptureRequest {
+            device: target_device,
+            crtc: target_crtc,
+            need_cpu,
+            no_packet,
+            follow_flips,
+        })
         .is_err()
     {
         return Ok(());
@@ -1279,9 +1292,150 @@ fn drm_worker_wake(now: std::time::Instant, next_frame: std::time::Instant) -> s
     next_frame.min(now + FRAME_INTERVAL)
 }
 
+/// Keeps a stream to one item per `period` on average without holding back the items of a stream
+/// that has about that rate anyway: they may come up to twice `slack` closer together.
+#[derive(Default)]
+pub(crate) struct Pacer {
+    due: Option<std::time::Instant>,
+}
+
+impl Pacer {
+    /// When the next item may pass; `None` is now.
+    pub(crate) fn opens_at(&self, slack: std::time::Duration) -> Option<std::time::Instant> {
+        self.due.and_then(|due| due.checked_sub(slack))
+    }
+
+    pub(crate) fn passed(
+        &mut self,
+        now: std::time::Instant,
+        period: std::time::Duration,
+        slack: std::time::Duration,
+    ) {
+        let from = now.checked_sub(slack).unwrap_or(now);
+        let from = self.due.map_or(from, |due| due.max(from));
+        // A hair under the period, or two clocks drifting apart would now and then hold one back.
+        self.due = Some(from + period * 31 / 32);
+    }
+}
+
+/// How often a worker that follows the flips looks for one.
+const FLIP_POLL: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// When to grab for a worker that can see the compositor's flips (`DrmReader::scanout`): right
+/// after each one the pacing lets through, where a timer finds a picture half a period old.
+struct FlipClock {
+    seen: scrap::drm_watch::Scanout,
+    seen_at: std::time::Instant,
+    /// The newest flip since the last grab.
+    flipped_at: Option<std::time::Instant>,
+    pacer: Pacer,
+    /// How long to let a newer flip replace one the pacing did not let through.
+    settle: std::time::Duration,
+}
+
+impl FlipClock {
+    fn new(now: std::time::Instant, seen: scrap::drm_watch::Scanout) -> Self {
+        Self {
+            seen,
+            seen_at: now,
+            flipped_at: Some(now),
+            pacer: Pacer::default(),
+            settle: std::time::Duration::ZERO,
+        }
+    }
+
+    fn look(
+        &mut self,
+        now: std::time::Instant,
+        scanout: scrap::drm_watch::Scanout,
+        panel: std::time::Duration,
+    ) {
+        // A compositor flips between the same two or three framebuffers, so after a gap with room
+        // for two flips the same ids can be another picture.
+        let blind = now.saturating_duration_since(self.seen_at) >= panel / 2;
+        if blind || scanout != self.seen {
+            self.flipped_at = Some(now);
+        }
+        self.seen = scanout;
+        self.seen_at = now;
+    }
+
+    /// Whether to grab, straight after a `look` at `now`.
+    fn due(&self, now: std::time::Instant, panel: std::time::Duration) -> bool {
+        let Some(at) = self.flipped_at else {
+            return false;
+        };
+        self.pacer.opens_at(panel / 4).map_or(true, |t| t <= now)
+            && (at == now || now.saturating_duration_since(at) >= self.settle)
+    }
+
+    fn grabbed(&mut self, now: std::time::Instant, demand_fps: u8, panel: std::time::Duration) {
+        let period = drm_flip_period(demand_fps, panel);
+        // The idle tick grabs a still screen too, and that must not hold the next flip back.
+        if self.flipped_at.take().is_some() {
+            self.pacer.passed(now, period, panel / 4);
+        }
+        // A consumer slower than the panel skips flips. Taking a skipped one when its time comes
+        // would leave every grab at some odd age and the motion uneven, so the next flip is
+        // awaited; only if none follows is the skipped one the picture to show.
+        self.settle = if period > panel {
+            panel * 5 / 4
+        } else {
+            std::time::Duration::ZERO
+        };
+    }
+
+    /// Waits until `wake`, or until a flip may be grabbed if that is sooner: `Some(true)`. `None`
+    /// when `scanout` has no answer any more.
+    fn wait(
+        &mut self,
+        wake: std::time::Instant,
+        panel: std::time::Duration,
+        held: impl Fn() -> bool,
+        scanout: impl Fn() -> Option<scrap::drm_watch::Scanout>,
+    ) -> Option<bool> {
+        loop {
+            let now = std::time::Instant::now();
+            self.look(now, scanout()?, panel);
+            if self.due(now, panel) && !held() {
+                return Some(true);
+            }
+            if now >= wake {
+                return Some(false);
+            }
+            std::thread::sleep(FLIP_POLL.min(wake - now));
+        }
+    }
+}
+
+/// The period of a consumer that encodes at `demand_fps`, never faster than the panel, and the old
+/// tick while it has not said.
+fn drm_flip_period(demand_fps: u8, panel: std::time::Duration) -> std::time::Duration {
+    if demand_fps == 0 {
+        return FRAME_INTERVAL.max(panel);
+    }
+    (std::time::Duration::from_secs(1) / u32::from(demand_fps)).max(panel)
+}
+
+/// How long after a grab the next one comes if nothing flips: the old tick of a still screen, for
+/// whatever draws without a flip. Half a panel period more keeps it clear of the flips of a 30 fps
+/// video, which would find the converter busy with it.
+fn drm_idle_tick(demand_fps: u8, panel: std::time::Duration) -> std::time::Duration {
+    drm_flip_period(demand_fps, panel).max(FRAME_INTERVAL) + panel / 2
+}
+
+/// What the consumer asked for in its `DrmStart`, with the display resolved.
+struct CaptureRequest {
+    device: String,
+    crtc: u32,
+    need_cpu: bool,
+    no_packet: bool,
+    follow_flips: bool,
+}
+
 fn drm_capture_worker(
     frame_tx: tokio::sync::mpsc::Sender<DrmProducerMsg>,
-    crtc_rx: std::sync::mpsc::Receiver<(String, u32, bool, bool)>,
+    crtc_rx: std::sync::mpsc::Receiver<CaptureRequest>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     frames_gated: std::sync::Arc<std::sync::atomic::AtomicBool>,
     demand_fps: std::sync::Arc<std::sync::atomic::AtomicU8>,
@@ -1308,7 +1462,13 @@ fn drm_capture_worker(
         return;
     }
 
-    let (target_device, target_crtc, need_cpu, no_packet) = match crtc_rx.recv() {
+    let CaptureRequest {
+        device: target_device,
+        crtc: target_crtc,
+        need_cpu,
+        no_packet,
+        follow_flips,
+    } = match crtc_rx.recv() {
         Ok(c) => c,
         Err(_) => return,
     };
@@ -1341,13 +1501,23 @@ fn drm_capture_worker(
     let conn_epoch = DRM_CONN_EPOCH.fetch_add(1, Ordering::Relaxed);
 
     let mut use_dmabuf = !need_cpu;
+    // Not for the CPU path: this process converts there, and slowly.
+    let mut flips = (follow_flips && use_dmabuf && !panel.is_zero() && reader.watch_flips())
+        .then(|| reader.scanout())
+        .flatten()
+        .map(|seen| FlipClock::new(std::time::Instant::now(), seen));
+    log::info!(
+        "drm: crtc {target_crtc}: grabbing {}",
+        if flips.is_some() { "at the compositor's flips" } else { "on a timer" }
+    );
 
     let mut last_cursor_id: u64 = 0;
     let mut stalled: u32 = 0;
     let mut logged_first = false;
     let mut next_frame = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        let frame_due = std::time::Instant::now() >= next_frame;
+        let tick_at = std::time::Instant::now();
+        let frame_due = tick_at >= next_frame;
         let mut grabbed: Option<std::io::Result<DrmProducerMsg>> = if !frame_due
             || frames_gated.load(Ordering::Relaxed)
         {
@@ -1361,6 +1531,7 @@ fn drm_capture_worker(
                 // No plane_rotation: the consumer asks its converting context after the convert.
                 desc: DmabufDesc {
                     packet,
+                    at_flips: flips.is_some(),
                     ..Default::default()
                 },
                 fds,
@@ -1385,6 +1556,7 @@ fn drm_capture_worker(
                         plane_rotation: reader.plane_rotation(),
                         cursor_pos: None, // stamped below, from the one cursor read of this tick
                         packet: Vec::new(),
+                        at_flips: flips.is_some(),
                     },
                     fds: vec![fd],
                 }),
@@ -1419,6 +1591,9 @@ fn drm_capture_worker(
             None => {}
             Some(Ok(msg)) => {
                 stalled = 0;
+                if let Some(flips) = flips.as_mut() {
+                    flips.grabbed(tick_at, demand_fps.load(Ordering::Relaxed), panel);
+                }
                 if !logged_first {
                     logged_first = true;
                     log::debug!(
@@ -1451,6 +1626,7 @@ fn drm_capture_worker(
                     "drm: dma-buf grab unsupported ({err}); switching to CPU-mapped fallback for this connection"
                 );
                 use_dmabuf = false;
+                flips = None;
                 logged_first = false;
                 // The stall counter measured the abandoned path; give the fallback the whole budget.
                 stalled = 0;
@@ -1488,11 +1664,31 @@ fn drm_capture_worker(
             panel_read_at = std::time::Instant::now();
         }
         let now = std::time::Instant::now();
-        // A frame tick the credit held back is retried one pacing interval later.
+        let demand = demand_fps.load(Ordering::Relaxed);
+        let Some(clock) = flips.as_mut() else {
+            // A frame tick the credit held back is retried one pacing interval later.
+            if frame_due {
+                next_frame = drm_next_tick(next_frame, now, demand, panel);
+            }
+            std::thread::sleep(drm_worker_wake(now, next_frame).saturating_duration_since(now));
+            continue;
+        };
         if frame_due {
-            next_frame = drm_next_tick(next_frame, now, demand_fps.load(Ordering::Relaxed), panel);
+            next_frame = now + drm_idle_tick(demand, panel);
         }
-        std::thread::sleep(drm_worker_wake(now, next_frame).saturating_duration_since(now));
+        match clock.wait(
+            drm_worker_wake(now, next_frame),
+            panel,
+            || frames_gated.load(Ordering::Relaxed),
+            || reader.scanout(),
+        ) {
+            Some(true) => next_frame = std::time::Instant::now(),
+            Some(false) => {}
+            None => {
+                log::info!("drm: crtc {target_crtc}: its flips are out of sight; grabbing on a timer");
+                flips = None;
+            }
+        }
     }
 }
 
@@ -1904,6 +2100,142 @@ mod drm_pacing_tests {
         for (demand, panel, want, why) in cases {
             assert_eq!(drm_pacing_interval(demand, panel), want, "{why}");
         }
+    }
+
+    const MS: std::time::Duration = std::time::Duration::from_millis(1);
+
+    /// Runs the clock over `ms` milliseconds with a look every 1.1 ms on a 60 Hz panel, and returns
+    /// each grab as `(when, how old the picture was, whether anything had flipped)` in ms.
+    /// `flips` are times in ms; the compositor alternates between two framebuffers.
+    fn grabs(demand: u8, flips: &[f64], ms: f64) -> Vec<(f64, f64, bool)> {
+        let panel = drm_panel_period(60, 1);
+        let start = std::time::Instant::now();
+        let shown = |t: f64| flips.iter().take_while(|&&f| f <= t).count();
+        let ids = |t: f64| {
+            let mut s = scrap::drm_watch::Scanout::default();
+            s[0] = 100 + (shown(t) % 2) as u32;
+            s
+        };
+        let mut clock = FlipClock::new(start, ids(0.0));
+        clock.grabbed(start, demand, panel);
+        let mut tick = drm_idle_tick(demand, panel).as_secs_f64() * 1e3;
+        let (mut out, mut last, mut t) = (Vec::new(), shown(0.0), 0.0);
+        while t < ms {
+            t += 1.1;
+            let now = start + MS.mul_f64(t);
+            clock.look(now, ids(t), panel);
+            if clock.due(now, panel) || t >= tick {
+                clock.grabbed(now, demand, panel);
+                tick = t + drm_idle_tick(demand, panel).as_secs_f64() * 1e3;
+                let n = shown(t);
+                out.push((t, n.checked_sub(1).map_or(t, |i| t - flips[i]), n != last));
+                last = n;
+            }
+        }
+        out
+    }
+
+    /// Flips every `every` panel periods, each up to 2 ms off the beat, starting at 40 ms.
+    fn beat(every: usize, ms: f64) -> Vec<f64> {
+        (0..)
+            .step_by(every)
+            .map(|i| 40.0 + i as f64 * 1000.0 / 60.0 + [0.0, 1.9, -1.8, 0.7, -0.9][i % 5])
+            .take_while(|&t| t < ms)
+            .collect()
+    }
+
+    #[test]
+    fn every_flip_is_grabbed_right_away_at_the_panel_rate() {
+        let flips = beat(1, 2000.0);
+        let grabs = grabs(60, &flips, 2000.0);
+        let moving: Vec<_> = grabs.iter().filter(|g| g.0 > 40.0).collect();
+        assert_eq!(moving.len(), flips.len(), "no flip is missed and none is grabbed twice");
+        assert!(moving.iter().all(|g| g.2 && g.1 <= 1.2), "{moving:?}");
+    }
+
+    /// At 30 of 60 a grab is every other flip, fresh, and never one of its neighbours.
+    #[test]
+    fn a_slower_consumer_gets_evenly_spaced_fresh_flips() {
+        for (demand, every) in [(30u8, 2.0), (20, 3.0), (15, 4.0)] {
+            let grabs = grabs(demand, &beat(1, 3000.0), 3000.0);
+            let moving: Vec<_> = grabs.iter().filter(|g| g.0 > 200.0).collect();
+            assert!(moving.iter().all(|g| g.2 && g.1 <= 1.2), "{demand} fps: {moving:?}");
+            for pair in moving.windows(2) {
+                let gap = (pair[1].0 - pair[0].0) / (1000.0 / 60.0);
+                assert!((gap - every).abs() < 0.4, "{demand} fps: {gap} periods apart");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rate_that_does_not_divide_the_panel_is_held_on_average() {
+        for demand in [56u8, 45, 24] {
+            let grabs = grabs(demand, &beat(1, 4000.0), 4000.0);
+            let moving = grabs.iter().filter(|g| g.0 > 1000.0).count() as f64 / 3.0;
+            let want = f64::from(demand);
+            assert!(moving <= want * 1.05 && moving >= want * 0.8, "{demand}: {moving} fps");
+            assert!(grabs.iter().filter(|g| g.0 > 200.0).all(|g| g.1 <= 1.2));
+        }
+    }
+
+    /// The last picture of a burst must reach the screen although the pacing skipped its flip.
+    #[test]
+    fn a_skipped_flip_is_grabbed_when_no_other_follows() {
+        for (demand, late) in [(60u8, 4.0), (30, 23.0)] {
+            // The second flip comes too close to the first for either rate.
+            let flips = [300.0, 306.0];
+            let grabs = grabs(demand, &flips, 600.0);
+            let first = grabs.iter().find(|g| g.0 >= 300.0).unwrap();
+            assert!(first.1 <= 1.2);
+            let last = grabs.iter().find(|g| g.0 >= 306.0).unwrap();
+            assert!(last.2 && last.0 - 306.0 <= late, "{demand} fps: {last:?}");
+        }
+    }
+
+    /// A still screen is grabbed on the idle tick only, whatever rate is asked for, and that grab
+    /// does not hold back the first flip after it.
+    #[test]
+    fn a_still_screen_keeps_the_slow_tick_and_wakes_at_once() {
+        for at in 0..45 {
+            let flip = 1000.0 + f64::from(at);
+            let grabs = grabs(60, &[flip], 1100.0);
+            let still = grabs.iter().filter(|g| g.0 < 1000.0).count();
+            assert!((20..=25).contains(&still), "{still} grabs in a second of nothing");
+            let first = grabs.iter().find(|g| g.0 >= flip).unwrap();
+            assert!(first.2 && first.1 <= 1.2, "flip at {flip}: {first:?}");
+        }
+    }
+
+    /// Two flips in a gap between two looks end on the framebuffer they started from.
+    #[test]
+    fn a_gap_long_enough_for_two_flips_counts_as_one() {
+        let panel = drm_panel_period(60, 1);
+        let (start, ids) = (std::time::Instant::now(), scrap::drm_watch::Scanout::default());
+        let mut clock = FlipClock::new(start, ids);
+        clock.grabbed(start, 60, panel);
+        clock.look(start + MS, ids, panel);
+        assert!(!clock.due(start + MS, panel), "nothing changed");
+        let later = start + MS + panel + MS;
+        clock.look(later, ids, panel);
+        assert!(clock.due(later, panel));
+    }
+
+    #[test]
+    fn waiting_ends_at_a_flip_at_the_deadline_or_when_the_kernel_is_silent() {
+        let panel = drm_panel_period(60, 1);
+        let start = std::time::Instant::now();
+        let (a, mut b) = (scrap::drm_watch::Scanout::default(), scrap::drm_watch::Scanout::default());
+        b[0] = 7;
+        let mut clock = FlipClock::new(start, a);
+        clock.grabbed(start, 60, panel);
+        let far = start + MS * 5000;
+        assert_eq!(clock.wait(far, panel, || false, || None), None);
+        assert_eq!(clock.wait(std::time::Instant::now(), panel, || false, || Some(a)), Some(false));
+        // No credit: the flip is kept, not grabbed, and goes as soon as there is some.
+        let soon = std::time::Instant::now() + MS * 40;
+        assert_eq!(clock.wait(soon, panel, || true, || Some(b)), Some(false));
+        assert_eq!(clock.wait(far, panel, || false, || Some(b)), Some(true));
+        assert!(std::time::Instant::now() < far);
     }
 }
 

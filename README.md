@@ -119,6 +119,8 @@ Thiếu một điều kiện, `cai.sh` vẫn cài gói nhưng dừng ở bước
 
 `cai.sh` chỉ cài gói có mã băm SHA-256 ghi trong biến `SHA` ở đầu script. Gói tự build có mã khác: chạy `sha256sum` rồi sửa biến đó. Nếu chưa đặt được mật khẩu, `cai.sh` thoát với mã 3 và nói rõ ở dòng cuối.
 
+Trên card Intel (driver `i915`), VietDesk chụp ngay khi màn hình đổi hình thay vì theo hẹn giờ. Muốn về cách hẹn giờ: `touch ~/.config/vietdesk/drm-timer` rồi nối lại; xoá tệp đó để bật lại.
+
 Máy không có RustDesk thì cài thẳng bằng `sudo apt install ./vietdesk-1.5.5-x86_64.deb`.
 
 ## 7. Giới hạn hiện tại
