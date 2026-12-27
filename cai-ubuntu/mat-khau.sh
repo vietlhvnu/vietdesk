@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Đặt hoặc đổi mật khẩu cố định của VietDesk. Chạy: sudo bash vietdesk-cai/mat-khau.sh
 set -u
+# Bash đọc hết khối { } rồi mới chạy, nên trong lúc chờ gõ mật khẩu không ai tráo được mã cho root chạy.
+{
 [ "$(id -u)" = 0 ] || { echo "Cần chạy bằng sudo."; exit 1; }
 echo "Đặt mật khẩu cho VietDesk (gõ không hiện chữ). Muốn giống RustDesk thì gõ đúng mật khẩu RustDesk."
 IFS= read -rsp "Mật khẩu VietDesk mới (từ 8 ký tự): " a; echo
@@ -16,3 +18,4 @@ until vietdesk --password "$a" 2>/dev/null | grep 'Done!' >/dev/null; do
   sleep 1
 done
 echo "Đã đặt mật khẩu. ID VietDesk của máy này: $(vietdesk --get-id 2>/dev/null | tail -1)"
+exit; }

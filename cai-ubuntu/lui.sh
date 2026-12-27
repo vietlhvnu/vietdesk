@@ -4,13 +4,15 @@
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "Cần chạy bằng sudo."; exit 1; }
 
-# Chạy ở tiến trình riêng, đầu ra vào tệp: Ctrl-C hay đứt SSH không cắt ngang việc gỡ.
+# Chạy ở tiến trình riêng, đầu ra vào tệp: Ctrl-C hay đứt SSH không cắt ngang việc gỡ. Root chạy bản chép
+# ở thư mục của root, vì tệp này có thể là của người dùng thường.
 if [ "${1:-}" != --tach ]; then
   trap '' HUP INT TERM
-  log=$(mktemp); r=0
-  setsid -w bash "$(readlink -f "$0")" --tach > "$log" 2>&1 </dev/null || r=$?
-  cat "$log" || true
-  rm -f "$log"
+  tam=$(mktemp -d); r=0
+  install -m 600 "$0" "$tam/lui.sh"
+  setsid -w bash "$tam/lui.sh" --tach > "$tam/log" 2>&1 </dev/null || r=$?
+  cat "$tam/log" || true
+  rm -rf "$tam"
   exit "$r"
 fi
 
