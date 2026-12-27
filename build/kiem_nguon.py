@@ -345,9 +345,9 @@ def qd8_bieu_tuong():
 # không đụng gói, service, tiến trình, cấu hình, driver của RustDesk, rồi mới cập nhật băm
 # (lấy băm mới bằng: python kiem_nguon.py --in-bam).
 GHIM_TEP = {
-    "res/DEBIAN/postinst": "a04303d343f6cbc584ef59a7ada88f6820899732a0213087baf68063e1cd441a",
+    "res/DEBIAN/postinst": "297c6faf71897a4074d11fcf0cd1085f75ce9466f05ff4f55b3acc0297b4916c",
     "res/DEBIAN/postrm": "730212c34d27c58c0a44b95ecd03245817d0dbbebd4f60a56e6f00a47c701617",
-    "res/DEBIAN/preinst": "4d99fce65fd378c5bef1832f2599fd60c30e8f01f944b9613e813e8c0152ca30",
+    "res/DEBIAN/preinst": "d2428ea97dacbe9eb8bf77fdd302f158a13b09ed98b11b3012c1d487f56fe641",
     "res/DEBIAN/prerm": "7700e81f38cc9624bf713dd4732c22ee0ed4b67be2d44ae038a9f3bd7f893d3b",
     "res/rustdesk.service": "8260b97d787a8670846dbc63a4f8527a0c462c31788ebcc41561188cd59c98d1",
     "res/rustdesk.desktop": "48daf91c8958e644591400496a54535344a64fd906005be4d2b86044c00e303d",

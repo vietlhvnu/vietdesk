@@ -9,6 +9,28 @@ case $1 in
 			service vietdesk stop || true
       sleep 1
 		fi
+
+		# The first packages left these directories to the build user's uid. Lock them, from the top
+		# down, before anything is unpacked that the root service loads. dpkg would unpack through a
+		# symlink where a directory belongs, so only the installed package's own symlinks stay: an
+		# unpack that fails goes back to that package.
+		declare -A packaged parent
+		while IFS= read -r path; do
+			if [[ $path == /usr/*/vietdesk/* ]]; then
+				packaged[$path]=1
+				parent[${path%/*}]=1
+			fi
+		done < <(dpkg -L vietdesk 2>/dev/null)
+		for dir in /usr/share/vietdesk /usr/lib/vietdesk; do
+			if [ -d "$dir" ]; then
+				find -H "$dir" -xdev -type d -exec chown root:root {} \; -exec chmod go-w {} \;
+				while IFS= read -rd '' path; do
+					if [ -z "${packaged[$path]}" ] || [ -n "${parent[$path]}" ]; then
+						rm -f -- "$path"
+					fi
+				done < <(find -H "$dir" -xdev -type l -print0)
+			fi
+		done
         ;;
 esac
 

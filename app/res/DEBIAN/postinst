@@ -12,6 +12,25 @@ if [ "$1" = configure ]; then
 	{ dpkg -L vietdesk | xargs -d '\n' stat -c '%u %n' 2>/dev/null || true; } |
 		sed -n 's/^[1-9][0-9]* //p' | xargs -rd '\n' chown -h root:root
 
+	# What is in the service's own directories and not in the package may have been put there by that
+	# user, for the service to load. The directories are locked since preinst.
+	declare -A packaged
+	while IFS= read -r path; do packaged[$path]=1; done < <(dpkg -L vietdesk)
+	if [ -z "${packaged[/usr/share/vietdesk/vietdesk]}" ]; then
+		echo "vietdesk: dpkg does not list the package's files" >&2
+		exit 1
+	fi
+	mapfile -d '' -t found < <(find -H /usr/share/vietdesk /usr/lib/vietdesk -mindepth 1 -print0)
+	wait $!
+	aside=
+	for path in "${found[@]}"; do
+		if [ -z "${packaged[$path]}" ] && { [ -e "$path" ] || [ -L "$path" ]; }; then
+			[ -n "$aside" ] || aside=$(mktemp -d /var/lib/vietdesk-aside.XXXXXX)
+			mv --backup=numbered -t "$aside" -- "$path"
+			printf 'vietdesk: %q is not part of the package, moved to %s\n' "$path" "$aside"
+		fi
+	done
+
 	if [ "systemd" == "$INITSYS" ]; then
 
 		if [ -e /etc/systemd/system/vietdesk.service ]; then

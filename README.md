@@ -122,6 +122,8 @@ Thiếu một điều kiện, `cai.sh` vẫn cài gói nhưng dừng ở bước
 
 `nang-cap.sh` cần cả gói mới lẫn gói cũ trong thư mục, tên và mã băm ghi ở đầu script. Gói mới không chạy ổn định trong 60 giây thì script tự cài lại gói cũ. Tắt hẳn RustDesk (`sudo systemctl disable --now rustdesk`) rồi thì các script vẫn chạy, miễn là SSH đang bật; riêng `lui.sh` sẽ bật lại RustDesk.
 
+Dịch vụ chạy bằng root, nên khi cài hoặc nâng cấp, tệp nào nằm trong `/usr/share/vietdesk` và `/usr/lib/vietdesk` mà không thuộc gói sẽ bị chuyển sang `/var/lib/vietdesk-aside.*`, chỉ root đọc được.
+
 Trên card Intel (driver `i915`), VietDesk chụp ngay khi màn hình đổi hình thay vì theo hẹn giờ. Muốn về cách hẹn giờ: `touch ~/.config/vietdesk/drm-timer` rồi nối lại; xoá tệp đó để bật lại.
 
 Cũng trên card đó, card tự đổi màu sang dạng bộ nén AV1/VP8/VP9 cần (I420), nhờ bản vá `app/.github/patches/libdrmtap-yuv420.diff` mà `build.py` áp lên `libdrmtap` lúc build. Màn hình xoay, HDR, chiều ngang không chia hết cho 64 hay chiều cao không chia hết cho 4 thì tự dùng cách cũ, hình vẫn đúng.
