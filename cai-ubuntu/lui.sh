@@ -1,5 +1,6 @@
 #!/bin/bash
-# Gỡ riêng VietDesk. Không đụng RustDesk. Chạy: sudo bash vietdesk-cai/lui.sh
+# Gỡ riêng VietDesk. RustDesk đang tắt thì bật lại, để máy còn đường điều khiển từ xa.
+# Chạy: sudo bash vietdesk-cai/lui.sh
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "Cần chạy bằng sudo."; exit 1; }
 
@@ -22,7 +23,8 @@ else
   kq="VietDesk chưa cài, không có gì để gỡ."
 fi
 if pgrep -f '/vietdesk --(service|server|tray)' >/dev/null; then echo "CẢNH BÁO: còn tiến trình VietDesk, xem: pgrep -af vietdesk"; fi
-if ! systemctl is-active -q rustdesk; then echo "RustDesk đang tắt, bật lại."; systemctl start rustdesk || loi=1; fi
+# cai.sh truyền RD_TRUOC=0 khi RustDesk đã tắt từ trước lúc cài: cài hỏng thì để nguyên như vậy.
+if [ "${RD_TRUOC:-}" != 0 ] && ! systemctl is-active -q rustdesk; then echo "RustDesk đang tắt, bật lại."; systemctl enable --now rustdesk || loi=1; fi
 echo "$kq RustDesk: $(systemctl is-active rustdesk || true), PID $truoc -> $(systemctl show rustdesk -p MainPID --value)"
 echo "Cấu hình VietDesk của người dùng, nếu có, còn ở ~/.config/vietdesk (giữ để cài lại vẫn cùng ID)."
 exit "$loi"

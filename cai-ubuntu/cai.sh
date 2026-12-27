@@ -3,18 +3,19 @@
 # Lùi lại: sudo bash vietdesk-cai/lui.sh
 set -euo pipefail
 D=$(dirname "$(readlink -f "$0")")
-SHA=3d28cbd63c2ec940c1059199fa4febc3adf57884611241d44a58872c0d4402bf
+GOI=vietdesk-1.5.5-i420.deb
+SHA=85134399e17530c24880542818e2b4d2849c42d24038bb6587b40537fed5d511
 HAN=${HAN:-90}
 
 noi() { printf '\n== %s\n' "$*"; }
-# $1 = PID của RustDesk trước khi cài
-anh_huong() { [ "$(systemctl show rustdesk -p MainPID --value)" != "$1" ] || ! systemctl is-active -q rustdesk; }
+# $1 = PID của RustDesk trước khi cài, 0 là đã tắt hẳn từ trước
+anh_huong() { [ "$(systemctl show rustdesk -p MainPID --value)" != "$1" ] || { [ "$1" != 0 ] && ! systemctl is-active -q rustdesk; }; }
 [ "$(id -u)" = 0 ] || { echo "Cần chạy bằng sudo."; exit 1; }
 
 # Bước 2 chạy ở tiến trình riêng (gọi bằng setsid ở dưới), đầu ra vào tệp:
 # Ctrl-C hay đứt SSH không cắt ngang dpkg, vì gói dở dang sẽ khoá apt của cả máy.
 if [ "${1:-}" = --goi ]; then
-  if ! dpkg -i "$2"; then echo "Cài gói hỏng: gỡ VietDesk."; bash "$D/lui.sh"; exit 1; fi
+  if ! dpkg -i "$2"; then echo "Cài gói hỏng: gỡ VietDesk."; RD_TRUOC=$3 bash "$D/lui.sh"; exit 1; fi
   sleep 3
   if anh_huong "$3"; then echo "RustDesk bị ảnh hưởng: gỡ VietDesk ngay."; bash "$D/lui.sh"; exit 1; fi
   exit 0
@@ -41,9 +42,9 @@ trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 noi "1/4 Kiểm gói và ghi lại trạng thái trước khi cài"
 # Chép vào thư mục của root rồi mới kiểm băm, để gói không bị đổi giữa lúc kiểm và lúc cài.
-install -m 600 "$D/vietdesk-1.5.5-x86_64.deb" "$tam/v.deb"
+install -m 600 "$D/$GOI" "$tam/v.deb"
 echo "$SHA  $tam/v.deb" | sha256sum -c --quiet
-systemctl is-active -q rustdesk || { echo "RustDesk đang không chạy, chưa cài gì. Kiểm: systemctl status rustdesk"; exit 1; }
+bash "$D/kiem.sh" du-phong || { echo "Chưa cài gì."; exit 1; }
 rd=$(systemctl show rustdesk -p MainPID --value)
 echo "$rd" > "$D/rustdesk-truoc.txt"
 bash "$D/kiem.sh" phien > "$D/phien-truoc.txt"
@@ -61,11 +62,11 @@ cat "$tam/cai.log"
 noi "3/4 Chờ VietDesk chạy ổn định và đăng ký với máy chủ riêng (tối đa $HAN giây)"
 on=0; het=$((SECONDS + HAN))
 while [ "$SECONDS" -lt "$het" ] && [ "$on" -lt 5 ]; do
-  if runuser -u "$NGUOI" -- bash "$D/kiem.sh" >/dev/null; then on=$((on + 1)); else on=0; fi
+  if runuser -u "$NGUOI" -- bash "$D/kiem.sh" luc-cai >/dev/null; then on=$((on + 1)); else on=0; fi
   sleep 1
 done
 if [ "$on" -lt 5 ]; then
-  runuser -u "$NGUOI" -- bash "$D/kiem.sh" || true
+  runuser -u "$NGUOI" -- bash "$D/kiem.sh" luc-cai || true
   echo; echo "Còn mục HỎNG ở trên."
   exit 1
 fi
@@ -87,7 +88,7 @@ if [ -t 0 ]; then
 fi
 
 noi "Kiểm lại"
-runuser -u "$NGUOI" -- bash "$D/kiem.sh"
+runuser -u "$NGUOI" -- bash "$D/kiem.sh" luc-cai
 echo; echo "ID VietDesk của máy này: $(vietdesk --get-id 2>/dev/null | tail -1)"
 if [ "$mk" = 0 ]; then
   # VietDesk đã cài xong: bỏ bẫy EXIT để dòng dưới đây là dòng cuối.

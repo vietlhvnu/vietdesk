@@ -102,11 +102,12 @@ Thư mục `may-chu/data/` chứa khoá riêng của máy chủ. Sao lưu và kh
 
 ## 6. Cài trên Ubuntu cạnh RustDesk
 
-Script trong `cai-ubuntu/` dành cho máy **đang chạy RustDesk** và muốn thêm VietDesk mà không làm đứt phiên. Đặt tệp `vietdesk-1.5.5-x86_64.deb` cùng thư mục, rồi:
+Script trong `cai-ubuntu/` dành cho máy **đang chạy RustDesk** và muốn thêm VietDesk mà không làm đứt phiên. Đặt gói cài cùng thư mục, đúng tên ghi ở đầu script, rồi:
 
 ```bash
 sudo bash cai.sh        # cài
 sudo bash mat-khau.sh   # đặt hoặc đổi mật khẩu cố định
+sudo bash nang-cap.sh   # đổi sang gói mới, giữ ID và mật khẩu; thêm chữ "cu" để về gói cũ
 sudo bash lui.sh        # gỡ VietDesk
 ```
 
@@ -117,7 +118,9 @@ Cần đủ hai điều kiện trước khi chạy `cai.sh`:
 
 Thiếu một điều kiện, `cai.sh` vẫn cài gói nhưng dừng ở bước 3/4 với mã 1 và chưa hỏi mật khẩu.
 
-`cai.sh` chỉ cài gói có mã băm SHA-256 ghi trong biến `SHA` ở đầu script. Gói tự build có mã khác: chạy `sha256sum` rồi sửa biến đó. Nếu chưa đặt được mật khẩu, `cai.sh` thoát với mã 3 và nói rõ ở dòng cuối.
+`cai.sh` chỉ cài gói có tên và mã băm SHA-256 ghi ở đầu script (biến `GOI`, `SHA`). Gói tự build có tên và mã khác: chạy `sha256sum` rồi sửa hai biến đó. Nếu chưa đặt được mật khẩu, `cai.sh` thoát với mã 3 và nói rõ ở dòng cuối.
+
+`nang-cap.sh` cần cả gói mới lẫn gói cũ trong thư mục, tên và mã băm ghi ở đầu script. Gói mới không chạy ổn định trong 60 giây thì script tự cài lại gói cũ. Tắt hẳn RustDesk (`sudo systemctl disable --now rustdesk`) rồi thì các script vẫn chạy, miễn là SSH đang bật; riêng `lui.sh` sẽ bật lại RustDesk.
 
 Trên card Intel (driver `i915`), VietDesk chụp ngay khi màn hình đổi hình thay vì theo hẹn giờ. Muốn về cách hẹn giờ: `touch ~/.config/vietdesk/drm-timer` rồi nối lại; xoá tệp đó để bật lại.
 
