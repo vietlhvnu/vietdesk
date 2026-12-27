@@ -191,6 +191,27 @@ pub fn convert_to_yuv(
                 src_height as _,
             ));
         }
+        (crate::Pixfmt::I420, crate::Pixfmt::I420) => {
+            // Planes without gaps (`TraitCapturer::set_yuv420`); `src_stride` is none of theirs.
+            let y_len = src_width * src_height;
+            let (uv_width, uv_height) = ((src_width + 1) / 2, (src_height + 1) / 2);
+            let uv_len = uv_width * uv_height;
+            if src.len() < y_len + 2 * uv_len {
+                bail!("wrong src len, {} < {}", src.len(), y_len + 2 * uv_len);
+            }
+            let (dst_stride_y, dst_stride_uv) = (dst_fmt.stride[0], dst_fmt.stride[1]);
+            dst.resize(dst_fmt.h * dst_stride_y * 2, 0); // as for RGB
+            for (from, width, height, to, stride) in [
+                (0, src_width, src_height, 0, dst_stride_y),
+                (y_len, uv_width, uv_height, dst_fmt.u, dst_stride_uv),
+                (y_len + uv_len, uv_width, uv_height, dst_fmt.v, dst_stride_uv),
+            ] {
+                for row in 0..height {
+                    dst[to + row * stride..][..width]
+                        .copy_from_slice(&src[from + row * width..][..width]);
+                }
+            }
+        }
         _ => {
             bail!(unsupported);
         }
@@ -233,4 +254,58 @@ pub fn convert(captured: &PixelBuffer, pixfmt: crate::Pixfmt, dst: &mut Vec<u8>)
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::Pixfmt;
+
+    fn layout(w: usize, h: usize, stride_y: usize, stride_uv: usize) -> EncodeYuvFormat {
+        EncodeYuvFormat {
+            pixfmt: Pixfmt::I420,
+            w,
+            h,
+            stride: vec![stride_y, stride_uv, stride_uv],
+            u: stride_y * h,
+            v: stride_y * h + stride_uv * ((h + 1) / 2),
+        }
+    }
+
+    /// Every byte of the picture, plane by plane, out of a buffer with these strides.
+    fn planes(yuv: &[u8], fmt: &EncodeYuvFormat, w: usize, h: usize) -> Vec<u8> {
+        let (cw, ch) = ((w + 1) / 2, (h + 1) / 2);
+        let mut out = Vec::new();
+        for (at, stride, w, h) in
+            [(0, fmt.stride[0], w, h), (fmt.u, fmt.stride[1], cw, ch), (fmt.v, fmt.stride[1], cw, ch)]
+        {
+            (0..h).for_each(|y| out.extend_from_slice(&yuv[at + y * stride..][..w]));
+        }
+        out
+    }
+
+    #[test]
+    fn a_drm_i420_frame_reaches_the_encoder_unchanged_whatever_its_strides() {
+        for (w, h) in [(64, 4), (6, 4), (5, 3)] {
+            let len = w * h + 2 * ((w + 1) / 2) * ((h + 1) / 2);
+            let src: Vec<u8> = (0..len).map(|i| (i * 7 + 1) as u8).collect();
+            for (sy, suv) in [(w, (w + 1) / 2), (w + 10, w)] {
+                let fmt = layout(w, h, sy, suv);
+                let (mut dst, mut mid) = (Vec::new(), Vec::new());
+                let frame = PixelBuffer::new(&src, Pixfmt::I420, w, h);
+                convert_to_yuv(&frame, fmt.clone(), &mut dst, &mut mid).unwrap();
+                assert_eq!(planes(&dst, &fmt, w, h), src, "{w}x{h} strides {sy} {suv}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_drm_i420_frame_that_is_short_or_too_large_is_refused() {
+        let src = vec![0u8; 64 * 4 * 3 / 2];
+        let (mut dst, mut mid) = (Vec::new(), Vec::new());
+        let short = PixelBuffer::new(&src[..src.len() - 1], Pixfmt::I420, 64, 4);
+        assert!(convert_to_yuv(&short, layout(64, 4, 64, 32), &mut dst, &mut mid).is_err());
+        let large = PixelBuffer::new(&src, Pixfmt::I420, 64, 4);
+        assert!(convert_to_yuv(&large, layout(32, 4, 32, 16), &mut dst, &mut mid).is_err());
+    }
 }

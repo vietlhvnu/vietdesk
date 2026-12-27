@@ -1,0 +1,413 @@
+diff --git a/include/drmtap.h b/include/drmtap.h
+index 5303762..2ae0460 100644
+--- a/include/drmtap.h
++++ b/include/drmtap.h
+@@ -1054,6 +1054,25 @@ int drmtap_drm_fd(drmtap_ctx *ctx);
+  */
+ int drmtap_set_output_buffer(drmtap_ctx *ctx, void *dst, size_t len);
+ 
++/**
++ * @brief Let conversions produce YUV 4:2:0 instead of RGB, for a video encoder.
++ *
++ * A frame converted this way reports format DRM_FORMAT_YUV420 and stride `width`:
++ * the Y plane, then U, then V with strides of `width / 2`, without gaps, BT.601
++ * limited range, width * height * 3 / 2 bytes in all.
++ *
++ * It is a permission, not a promise: a frame still comes as RGB wherever that is
++ * the only or the faster way (a device other than an i915 one that shares the
++ * CPU's last-level cache, HDR, composed planes, a width that is no multiple of 64
++ * or a height that is none of 4, the CPU paths), so read drmtap_frame_info.format
++ * of every frame.
++ *
++ * @param ctx A drmtap_open_render() context
++ * @param on Non-zero to allow it, 0 (the default) for RGB only
++ * @return 0 on success, -EINVAL on a NULL ctx, -ENOTSUP on a capture context
++ */
++int drmtap_set_yuv420(drmtap_ctx *ctx, int on);
++
+ /* ========================================================================= */
+ /* Pixel Conversion                                                          */
+ /* ========================================================================= */
+diff --git a/libdrmtap.map b/libdrmtap.map
+index 07a7fb4..f39f986 100644
+--- a/libdrmtap.map
++++ b/libdrmtap.map
+@@ -41,6 +41,7 @@
+         drmtap_crtc_refresh;
+         drmtap_drm_fd;
+         drmtap_set_output_buffer;
++        drmtap_set_yuv420;
+         drmtap_deswizzle;
+         drmtap_convert_format;
+         drmtap_tonemap_hdr10;
+diff --git a/src/drm_grab.c b/src/drm_grab.c
+index 6f017bf..893427a 100644
+--- a/src/drm_grab.c
++++ b/src/drm_grab.c
+@@ -3471,8 +3471,8 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc
+         if (ret == 0 && egl_data) {
+             frame->data = egl_data;   /* the resolved destination: caller's output
+                                        * buffer if set, else the ctx-owned one */
+-            frame->format = DRM_FORMAT_XRGB8888;
+-            frame->stride = desc->width * 4;
++            frame->format = ctx->out_yuv420 ? DRM_FORMAT_YUV420 : DRM_FORMAT_XRGB8888;
++            frame->stride = ctx->out_yuv420 ? desc->width : desc->width * 4;
+             frame->modifier = DRM_FORMAT_MOD_LINEAR;
+             return 0;
+         }
+diff --git a/src/drmtap.c b/src/drmtap.c
+index 70b0294..652fc9a 100644
+--- a/src/drmtap.c
++++ b/src/drmtap.c
+@@ -859,6 +859,18 @@ int drmtap_drm_fd(drmtap_ctx *ctx) {
+     return ctx->drm_fd;
+ }
+ 
++int drmtap_set_yuv420(drmtap_ctx *ctx, int on) {
++    if (!ctx) {
++        return -EINVAL;
++    }
++    if (!ctx->is_render_only) {
++        drmtap_set_error(ctx, "YUV 4:2:0 output needs a drmtap_open_render context");
++        return -ENOTSUP;
++    }
++    ctx->want_yuv420 = on != 0;
++    return 0;
++}
++
+ static int drmtap_set_output_buffer_impl(drmtap_ctx *ctx, void *dst, size_t len);
+ /* Public entry: see drmtap_error_ensure (every error return leaves a message). */
+ int drmtap_set_output_buffer(drmtap_ctx *ctx, void *dst, size_t len) {
+diff --git a/src/drmtap_internal.h b/src/drmtap_internal.h
+index d3e40bd..868169f 100644
+--- a/src/drmtap_internal.h
++++ b/src/drmtap_internal.h
+@@ -191,6 +191,9 @@ struct drmtap_ctx {
+     void   *user_out;
+     size_t  user_out_len;
+ 
++    int     want_yuv420;       /* drmtap_set_yuv420 */
++    int     out_yuv420;        /* what the last EGL convert wrote: 1 = YUV 4:2:0 */
++
+     /* Deswizzle shadow buffer (for read-only mmap'd DMA-BUFs).
+      * Grow-once and reused across grabs; capped at DRMTAP_MAX_FB_BYTES;
+      * freed in drmtap_close(). */
+diff --git a/src/gpu_egl.c b/src/gpu_egl.c
+index bcc5b00..21a1ebd 100644
+--- a/src/gpu_egl.c
++++ b/src/gpu_egl.c
+@@ -48,8 +48,12 @@
+ #ifdef HAVE_EGL
+ 
+ #include <dlfcn.h>
++#include <fcntl.h>
+ #include <sys/auxv.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
+ #include <sys/stat.h>
++#include <linux/dma-buf.h>
+ 
+ #include <EGL/egl.h>
+ #include <EGL/eglext.h>
+@@ -57,6 +61,8 @@
+ #include <GLES2/gl2ext.h>
+ 
+ #include <libdrm/drm_fourcc.h>
++#include <libdrm/i915_drm.h>
++#include <xf86drm.h>
+ #include "drmtap_internal.h"
+ 
+ /* ========================================================================= */
+@@ -125,6 +131,7 @@
+     X(glUniform1f) \
+     X(glUniform1i) \
+     X(glUniform2i) \
++    X(glUniform4f) \
+     X(glUseProgram) \
+     X(glVertexAttribPointer) \
+     X(glViewport)
+@@ -244,6 +251,7 @@ static int load_gl_libraries(void) {
+ #define glUniform1f pfn_glUniform1f
+ #define glUniform1i pfn_glUniform1i
+ #define glUniform2i pfn_glUniform2i
++#define glUniform4f pfn_glUniform4f
+ #define glUseProgram pfn_glUseProgram
+ #define glVertexAttribPointer pfn_glVertexAttribPointer
+ #define glViewport pfn_glViewport
+@@ -330,6 +338,17 @@ typedef struct {
+     void *out;
+     unsigned gen;               /* ctx->out_gen after our last write */
+ } egl_hash_t;
++/* The target of drmtap_set_yuv420: a linear buffer object that the GPU renders the
++ * three planes into and the CPU maps, so nothing is read back through the GPU. */
++typedef struct {
++    int off;                    /* cannot work or failed on this thread: RGB */
++    GLuint program, texture, fbo;
++    EGLImageKHR image;
++    int fd;                     /* its dma-buf; open while map is set */
++    void *map;
++    size_t size;
++    uint32_t w, h;
++} egl_yuv_t;
+ /* Per-thread EGL context and GL resources */
+ typedef struct {
+     EGLDisplay display;        /* the display of `device_path`'s device */
+@@ -346,6 +365,7 @@ typedef struct {
+     unsigned next_evict;  /* round-robin eviction cursor for image_slots */
+     int cache_disabled;   /* DRMTAP_NO_IMAGE_CACHE=1 */
+     egl_hash_t hash;
++    egl_yuv_t yuv;
+ } egl_state_t;
+ 
+ /* The per-thread EGL context + GL resources.
+@@ -913,6 +933,27 @@ static void egl_image_slot_release(egl_state_t *st, egl_image_slot_t *slot) {
+     memset(slot, 0, sizeof(*slot));
+ }
+ 
++static void yuv_release(egl_state_t *st) {
++    egl_yuv_t *y = &st->yuv;
++    if (y->fbo) {
++        glDeleteFramebuffers(1, &y->fbo);
++    }
++    if (y->texture) {
++        glDeleteTextures(1, &y->texture);
++    }
++    if (y->image != EGL_NO_IMAGE_KHR) {
++        pfn_eglDestroyImageKHR(st->display, y->image);
++    }
++    if (y->program) {
++        glDeleteProgram(y->program);
++    }
++    if (y->map) {
++        munmap(y->map, y->size);
++        close(y->fd);
++    }
++    memset(y, 0, sizeof(*y));
++}
++
+ static void egl_cleanup(egl_state_t *st) {
+     if (!st->initialized) {
+         return;
+@@ -926,6 +967,7 @@ static void egl_cleanup(egl_state_t *st) {
+     }
+     st->next_evict = 0;
+     hash_release(&st->hash);
++    yuv_release(st);
+     if (st->linear_texture) {
+         glDeleteTextures(1, &st->linear_texture);
+     }
+@@ -1222,6 +1264,192 @@ static int egl_make_external_texture(drmtap_ctx *ctx, EGLImageKHR image,
+     return 0;
+ }
+ 
++/* ========================================================================= */
++/* YUV 4:2:0 output                                                          */
++/* ========================================================================= */
++
++/* Four samples of one plane per RGBA8 pixel. A chroma sample sits between the four
++ * pixels it covers, where the linear filter returns their mean. */
++static const char *yuv_shader_src =
++    "#version 100\n"
++    "#extension GL_OES_EGL_image_external : require\n"
++    "precision highp float;\n"
++    "uniform samplerExternalOES image;\n"
++    "uniform vec4 u_weight;\n"
++    "uniform float u_step;\n"
++    "uniform float u_row;\n"
++    "varying vec2 v_texcoord;\n"
++    "float at(float i) {\n"
++    "    vec4 c = texture2D(image, v_texcoord + vec2(i * u_step, u_row));\n"
++    "    return dot(c.rgb, u_weight.rgb) + u_weight.a;\n"
++    "}\n"
++    "void main() {\n"
++    "    gl_FragColor = vec4(at(-1.5), at(-0.5), at(0.5), at(1.5));\n"
++    "}\n";
++
++static int yuv_setup(drmtap_ctx *ctx, egl_state_t *st, uint32_t w, uint32_t h) {
++    egl_yuv_t *y = &st->yuv;
++    yuv_release(st);
++
++    /* Without a shared last-level cache the mapping is uncached, or in VRAM, and
++     * reading it costs more than the readback it replaces. */
++    int llc = 0;
++    struct drm_i915_getparam gp = { .param = I915_PARAM_HAS_LLC, .value = &llc };
++    if (strcmp(ctx->driver_name, "i915") != 0 ||
++        drmIoctl(ctx->drm_fd, DRM_IOCTL_I915_GETPARAM, &gp) != 0 || !llc) {
++        return -ENOTSUP;
++    }
++
++    size_t size = (size_t)w * h * 3 / 2;
++    struct drm_i915_gem_create bo = { .size = size };
++    if (drmIoctl(ctx->drm_fd, DRM_IOCTL_I915_GEM_CREATE, &bo) != 0) {
++        return -EIO;
++    }
++    int fd = -1;
++    int exported = drmPrimeHandleToFD(ctx->drm_fd, bo.handle, DRM_CLOEXEC, &fd);
++    struct drm_gem_close handle = { .handle = bo.handle };
++    drmIoctl(ctx->drm_fd, DRM_IOCTL_GEM_CLOSE, &handle);
++    if (exported != 0 || fd < 0) {
++        return -EIO;
++    }
++    void *map = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
++    if (map == MAP_FAILED) {
++        close(fd);
++        return -EIO;
++    }
++    y->fd = fd;
++    y->map = map;
++    y->size = size;
++
++    const EGLint attribs[] = {
++        EGL_WIDTH, (EGLint)(w / 4),
++        EGL_HEIGHT, (EGLint)(h + h / 2),
++        EGL_LINUX_DRM_FOURCC_EXT, DRM_FORMAT_ABGR8888,
++        EGL_DMA_BUF_PLANE0_FD_EXT, fd,
++        EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
++        EGL_DMA_BUF_PLANE0_PITCH_EXT, (EGLint)w,
++        EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, 0, /* DRM_FORMAT_MOD_LINEAR */
++        EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT, 0,
++        EGL_NONE
++    };
++    y->image = pfn_eglCreateImageKHR(st->display, EGL_NO_CONTEXT,
++                                     EGL_LINUX_DMA_BUF_EXT, NULL, attribs);
++    if (y->image == EGL_NO_IMAGE_KHR) {
++        return -EIO;
++    }
++    glGenTextures(1, &y->texture);
++    glBindTexture(GL_TEXTURE_2D, y->texture);
++    pfn_glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, y->image);
++    glBindTexture(GL_TEXTURE_2D, 0);
++    glGenFramebuffers(1, &y->fbo);
++    glBindFramebuffer(GL_FRAMEBUFFER, y->fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                           GL_TEXTURE_2D, y->texture, 0);
++    y->program = create_program(vertex_shader_src, yuv_shader_src);
++    if (y->program == 0 || glGetError() != GL_NO_ERROR ||
++        glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
++        return -EIO;
++    }
++    y->w = w;
++    y->h = h;
++    return 0;
++}
++
++/* Converts the bound external texture. 0 with *out_data set, or an error that leaves
++ * the caller its RGB path; after a failure of the GPU side this thread stays on it. */
++static int yuv_convert(drmtap_ctx *ctx, egl_state_t *st, uint32_t w, uint32_t h,
++                       void **out_data, size_t *out_size) {
++    egl_yuv_t *y = &st->yuv;
++    /* The pitch of a linear render target is a multiple of 64 bytes, and two chroma
++     * rows share one row of the target. */
++    if (y->off || w % 64 != 0 || h % 4 != 0) {
++        return -ENOTSUP;
++    }
++    int ret = 0;
++    if (y->w != w || y->h != h) {
++        ret = yuv_setup(ctx, st, w, h);
++        if (ret != 0) {
++            goto off;
++        }
++    }
++    void *dst = NULL;
++    ret = drmtap_ensure_out(ctx, y->size, &dst);
++    if (ret != 0) {
++        return ret;
++    }
++
++    /* BT.601 limited range, the integer weights of libyuv's ARGBToI420. */
++    static const float weights[3][4] = {
++        {  66.0f / 256,  129.0f / 256,   25.0f / 256,  16.0f / 255 },
++        { -38.0f / 256,  -74.0f / 256,  112.0f / 256, 128.0f / 255 },
++        { 112.0f / 256,  -94.0f / 256,  -18.0f / 256, 128.0f / 255 },
++    };
++    static const float vertices[] = {
++        /* position    texcoord */
++        -1.0f, -1.0f,  0.0f, 0.0f,
++         1.0f, -1.0f,  1.0f, 0.0f,
++        -1.0f,  1.0f,  0.0f, 1.0f,
++         1.0f,  1.0f,  1.0f, 1.0f,
++    };
++    glBindFramebuffer(GL_FRAMEBUFFER, y->fbo);
++    glUseProgram(y->program);
++    glUniform1i(glGetUniformLocation(y->program, "image"), 0);
++    GLint u_weight = glGetUniformLocation(y->program, "u_weight");
++    GLint u_step = glGetUniformLocation(y->program, "u_step");
++    GLint u_row = glGetUniformLocation(y->program, "u_row");
++    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), vertices);
++    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), vertices + 2);
++    glEnableVertexAttribArray(0);
++    glEnableVertexAttribArray(1);
++    GLint iw = (GLint)w, ih = (GLint)h;
++    for (int plane = 0; plane < 3; plane++) {
++        const float *k = weights[plane];
++        glUniform4f(u_weight, k[0], k[1], k[2], k[3]);
++        if (plane == 0) {
++            glViewport(0, 0, iw / 4, ih);
++            glUniform1f(u_step, 1.0f / (float)w);
++            glUniform1f(u_row, 0.0f);
++            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++            continue;
++        }
++        /* A row of the target holds two of the plane: the even one, then the odd. */
++        glUniform1f(u_step, 2.0f / (float)w);
++        for (int odd = 0; odd < 2; odd++) {
++            glViewport(odd * iw / 8, ih + (plane - 1) * ih / 4, iw / 8, ih / 4);
++            glUniform1f(u_row, (odd ? 1.0f : -1.0f) / (float)h);
++            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++        }
++    }
++    glDisableVertexAttribArray(0);
++    glDisableVertexAttribArray(1);
++    glFinish();
++    if (glGetError() != GL_NO_ERROR) {
++        ret = -EIO;
++        goto off;
++    }
++
++    struct dma_buf_sync sync = { .flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ };
++    if (drmIoctl(y->fd, DMA_BUF_IOCTL_SYNC, &sync) != 0) {
++        ret = -EIO;
++        goto off;
++    }
++    memcpy(dst, y->map, y->size);
++    sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
++    drmIoctl(y->fd, DMA_BUF_IOCTL_SYNC, &sync);
++    *out_data = dst;
++    *out_size = y->size;
++    return 0;
++
++off:
++    drmtap_debug_log(ctx, "egl: no YUV 4:2:0 output here (%d), RGB instead", ret);
++    yuv_release(st);
++    y->off = 1;
++    /* The RGB path takes any error left behind for its own. */
++    for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; i++) {
++    }
++    return ret;
++}
++
+ /* ========================================================================= */
+ /* Public API                                                                */
+ /* ========================================================================= */
+@@ -1326,6 +1554,7 @@ static int egl_convert_impl(drmtap_ctx *ctx,
+     int hash_was_valid = state.hash.valid;
+     state.hash.valid = 0;   /* valid again only after a skip or a committed convert */
+     state.hash.fresh = 0;
++    ctx->out_yuv420 = 0;
+     /* Bound the dimensions before anything multiplies them. The readback below is
+      * sized width*height*4, and width does not go through validate_fb_size (which
+      * bounds stride*height only), so an out-of-range width from a wire/IPC peer
+@@ -1499,6 +1728,13 @@ static int egl_convert_impl(drmtap_ctx *ctx,
+ 
+     int hdr_on = (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ) ? 1 : 0;
+ 
++    if (ctx->want_yuv420 && !hdr_on &&
++        yuv_convert(ctx, &state, width, height, out_data, out_size) == 0) {
++        ctx->out_yuv420 = 1;
++        ret = 0;
++        goto cleanup;
++    }
++
+     /* Ensure output texture */
+     ensure_linear_texture(&state, width, height);
+ 

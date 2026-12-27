@@ -103,6 +103,8 @@ struct Shared {
     on_timer: bool,
     // The last frame's `DmabufDesc::at_flips`.
     at_flips: AtomicBool,
+    // The encoder takes I420 as it is and the frame does not have to be turned.
+    yuv420: AtomicBool,
 }
 
 /// The encoder's own time per frame: from a frame() call that returned a frame to the next call,
@@ -521,6 +523,7 @@ impl IpcDrmCapturer {
             pace: Mutex::new(EncoderPace::default()),
             on_timer: Config::path(TIMER_SWITCH).exists(),
             at_flips: AtomicBool::new(false),
+            yuv420: AtomicBool::new(false),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel::<ResultType<(Vec<DrmDisplayInfo>, usize)>>();
@@ -631,6 +634,14 @@ impl TraitCapturer for IpcDrmCapturer {
         !self.shared.on_timer
     }
 
+    fn set_yuv420(&mut self, on: bool) {
+        // Only 4-byte pixels can be turned, and a plane at rotate-0 is the case that needs the most
+        // turning.
+        let upright =
+            frame_transform(self.transform, Some(PLANE_ROTATE_0), self.primary_rotation) == 0;
+        self.shared.yuv420.store(on && upright, Ordering::Relaxed);
+    }
+
     fn frame<'a>(&'a mut self, timeout: Duration) -> io::Result<Frame<'a>> {
         // video_service passes its spf as the timeout: that, and how busy it is between calls, is
         // the rate the producer is asked for.
@@ -715,9 +726,10 @@ impl TraitCapturer for IpcDrmCapturer {
                     self.shared.slot.lock().unwrap().recycle(previous);
                     repeat
                 } else if !matches!(fmt, Pixfmt::BGRA | Pixfmt::RGBA) {
-                    // Unreachable with today's producers (the convert path emits 4-byte pixels
-                    // and the CPU path hardcodes BGRA); kept so a future non-4-byte producer
-                    // fails the session instead of shearing the image.
+                    // Unreachable with today's producers (`set_yuv420` lets the convert path emit
+                    // I420 only for an output that is not turned, and the CPU path hardcodes
+                    // BGRA); kept so a future non-4-byte producer fails the session instead of
+                    // shearing the image.
                     self.shared.slot.lock().unwrap().recycle(buf);
                     if !self.got_frame {
                         self.note_session_without_frame();
@@ -738,6 +750,14 @@ impl TraitCapturer for IpcDrmCapturer {
                 };
                 self.cur_w = fw;
                 self.cur_h = fh;
+                if fmt != self.cur_fmt {
+                    hbb_common::throttled_log!(
+                        Duration::from_secs(60),
+                        info,
+                        "drm: display {} frames now arrive as {fmt:?}",
+                        self.display
+                    );
+                }
                 self.cur_fmt = fmt;
                 if !self.got_frame {
                     // Clear ONLY the streak: `rapid_builds` is for a display that delivers a first
@@ -973,6 +993,7 @@ async fn recv_thread(
                     hdr_eotf: desc.hdr_eotf,
                     hdr_max_nits: desc.hdr_max_nits,
                 };
+                conv.set_yuv420(shared.yuv420.load(Ordering::Relaxed));
                 let converted = if desc.packet.is_empty() {
                     conv.convert(&mut ddesc, received_fd)
                 } else {
@@ -2611,6 +2632,7 @@ mod drm_capturer_tests {
                 pace: Mutex::new(EncoderPace::default()),
                 on_timer: false,
                 at_flips: AtomicBool::new(false),
+                yuv420: AtomicBool::new(false),
             }),
             stop: Arc::new(AtomicBool::new(false)),
             display: 0,
@@ -3079,6 +3101,53 @@ mod drm_capturer_tests {
         let mut plain = Vec::new();
         unrotate_bgra(&src, w, h, 0, &mut plain);
         assert_eq!(labels_of(&plain, w, h), vec![vec![1, 2, 3], vec![4, 5, 6]]);
+    }
+
+    #[test]
+    fn i420_is_let_through_only_where_no_frame_has_to_be_turned() {
+        let mut c = capturer_with(None);
+        let mut lets = |transform, primary, on| {
+            c.transform = transform;
+            c.primary_rotation = primary;
+            c.set_yuv420(on);
+            c.shared.yuv420.load(Ordering::Relaxed)
+        };
+        assert!(lets(0, None, true));
+        assert!(lets(0, Some(PLANE_ROTATE_0), true));
+        assert!(!lets(0, None, false));
+        for transform in [90, 180, 270] {
+            assert!(!lets(transform, None, true), "output at {transform}");
+        }
+        for primary in [0x2, 0x4, 0x8] {
+            assert!(!lets(0, Some(primary), true), "plane at {primary:#x}");
+        }
+        assert!(lets(0, None, true));
+    }
+
+    #[test]
+    fn an_i420_frame_goes_out_as_it_came_and_only_once() {
+        use scrap::TraitPixelBuffer;
+        let (w, h) = (64usize, 4usize);
+        let i420: Vec<u8> = (0..w * h * 3 / 2).map(|i| i as u8).collect();
+        let mut c = capturer_with(Some((w, h)));
+        let put = |c: &IpcDrmCapturer| {
+            let mut slot = c.shared.slot.lock().unwrap();
+            slot.publish(w, h, Pixfmt::I420, Some(PLANE_ROTATE_0), i420.clone());
+        };
+        put(&c);
+        match c.frame(Duration::from_millis(50)) {
+            Ok(Frame::PixelBuffer(pb)) => {
+                assert_eq!((pb.width(), pb.height(), pb.pixfmt()), (w, h, Pixfmt::I420));
+                assert_eq!(pb.data(), &i420[..]);
+            }
+            Ok(_) => panic!("expected a pixel-buffer frame"),
+            Err(err) => panic!("expected a delivered frame, got {err}"),
+        }
+        put(&c);
+        assert!(matches!(
+            c.frame(Duration::from_millis(50)),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock
+        ));
     }
 
     #[test]

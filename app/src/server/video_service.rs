@@ -692,6 +692,7 @@ fn run(vs: VideoService) -> ResultType<()> {
     };
     #[cfg(feature = "vram")]
     c.set_output_texture(encoder.input_texture());
+    let encoder_takes_i420 = encoder.yuvfmt().pixfmt == scrap::Pixfmt::I420;
     #[cfg(target_os = "android")]
     if vs.source.is_monitor() {
         if let Err(e) = check_change_scale(encoder.is_hardware()) {
@@ -815,12 +816,18 @@ fn run(vs: VideoService) -> ResultType<()> {
 
         let time = now - start;
         let ms = (time.as_secs() * 1000 + time.subsec_millis() as u64) as i64;
+        let screenshot_key = (vs.source, display_idx);
+        // A screenshot is made of RGB.
+        c.set_yuv420(encoder_takes_i420 && !SCREENSHOTS.lock().unwrap().contains_key(&screenshot_key));
         let res = match c.frame(spf) {
             Ok(frame) => {
                 repeat_encode_counter = 0;
                 if frame.valid() {
-                    let screenshot_key = (vs.source, display_idx);
-                    let screenshot = SCREENSHOTS.lock().unwrap().remove(&screenshot_key);
+                    let screenshot = match &frame {
+                        // Converted before the request came; the next frame is RGB.
+                        scrap::Frame::PixelBuffer(f) if f.pixfmt() == scrap::Pixfmt::I420 => None,
+                        _ => SCREENSHOTS.lock().unwrap().remove(&screenshot_key),
+                    };
                     if let Some(mut screenshot) = screenshot {
                         let restore_vram = screenshot.restore_vram;
                         let (msg, w, h, data) = match &frame {

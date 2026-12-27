@@ -79,6 +79,7 @@ def kiem_deb(ra, bien, tam):
         dat(f"deb: có {t}", (goc / t).is_file())
     drm = goc / "usr/lib/vietdesk/libdrmtap.so.0"
     dat("deb: có thư viện chụp DRM", drm.exists() or drm.is_symlink())
+    dat("deb: thư viện chụp DRM ra được I420", drm.exists() and b"drmtap_set_yuv420\0" in drm.read_bytes())
     for s in ("preinst", "postinst", "prerm", "postrm"):
         p = goc / "DEBIAN" / s
         b = p.read_bytes() if p.is_file() else b""

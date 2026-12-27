@@ -21,6 +21,7 @@ pub(crate) const DRM_FORMAT_XRGB8888: u32 = 0x3432_5258; // 'XR24'
 pub(crate) const DRM_FORMAT_ARGB8888: u32 = 0x3432_5241; // 'AR24'
 pub(crate) const DRM_FORMAT_XBGR8888: u32 = 0x3432_4258; // 'XB24'
 pub(crate) const DRM_FORMAT_ABGR8888: u32 = 0x3432_4241; // 'AB24'
+pub(crate) const DRM_FORMAT_YUV420: u32 = 0x3231_5559; // 'YU12'
 
 /// Cursor id published when the plane reports the cursor hidden, so the id changes and, where the DRM cursor is authoritative, the client drops the last shape.
 pub const HIDDEN_CURSOR_ID: u64 = u64::MAX;

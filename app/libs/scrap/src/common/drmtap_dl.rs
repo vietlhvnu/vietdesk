@@ -176,6 +176,9 @@ type FnConvertPacket = unsafe extern "C" fn(
     usize,
     *mut drmtap_frame_info,
 ) -> c_int;
+/// `drmtap_set_yuv420`, from `.github/patches/libdrmtap-yuv420.diff`: lets a render context answer
+/// a convert with DRM_FORMAT_YUV420, frame by frame, where that is faster. 0 or `-errno`.
+type FnSetYuv420 = unsafe extern "C" fn(*mut drmtap_ctx, c_int) -> c_int;
 type FnAbi = unsafe extern "C" fn(*mut u32, *mut u32);
 
 /// The dlopen'd libdrmtap; the `Library` is kept alive for the process lifetime, so the raw fn pointers stay valid.
@@ -209,6 +212,8 @@ pub struct DrmtapLib {
     /// Optional: grab, release and convert of libdrmtap 0.6.0, all three or none. Absent means
     /// frames travel as one `drmtap_dmabuf_desc`, as before.
     pub packet: Option<(FnGrabPacket, FnPacketRelease, FnConvertPacket)>,
+    /// Optional: absent means every convert returns RGB.
+    pub set_yuv420: Option<FnSetYuv420>,
     pub version: (c_int, c_int, c_int),
 }
 
@@ -262,6 +267,7 @@ impl DrmtapLib {
             crtc_refresh: None,
             card: None,
             packet: None,
+            set_yuv420: None,
             version: (0, 5, 8),
         }
     }
@@ -430,6 +436,8 @@ impl DrmtapLib {
                     *lib.get::<FnConvertPacket>(b"drmtap_convert_packet").ok()?,
                 ))
             })();
+            let set_yuv420: Option<FnSetYuv420> =
+                lib.get(b"drmtap_set_yuv420").ok().map(|s| *s);
             // Log the load only now that every required symbol resolved: this fn still returns None on a missing one.
             let loaded_from = real
                 .as_ref()
@@ -508,6 +516,7 @@ impl DrmtapLib {
                 crtc_refresh,
                 card: drm_fd.zip(gpu_driver),
                 packet,
+                set_yuv420,
                 version: (major, minor, patch),
             })
         }

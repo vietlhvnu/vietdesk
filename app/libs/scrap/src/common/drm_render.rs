@@ -12,7 +12,7 @@ use std::os::fd::RawFd;
 
 use super::drm_reader::{
     DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB8888,
-    MAX_DIM, MAX_FRAME_BYTES,
+    DRM_FORMAT_YUV420, MAX_DIM, MAX_FRAME_BYTES,
 };
 
 /// Unprivileged DRM render-node convert context. !Send/!Sync via the raw ctx pointer: the context
@@ -20,6 +20,26 @@ use super::drm_reader::{
 pub struct RenderConverter {
     lib: &'static DrmtapLib,
     ctx: *mut drmtap_ctx,
+    yuv420: bool,
+}
+
+/// The I420 pixels of a frame reported as DRM_FORMAT_YUV420: Y, U and V without gaps, as
+/// `convert_to_yuv` reads them.
+///
+/// # Safety
+/// `frame.data` must hold the planes that `frame` describes, for as long as `'a`.
+unsafe fn yuv420_pixels<'a>(
+    frame: &drmtap_frame_info,
+) -> io::Result<(&'a [u8], u32, u32, Pixfmt)> {
+    let (w, h) = (frame.width, frame.height);
+    let len = w as usize * h as usize / 2 * 3;
+    if w > MAX_DIM || h > MAX_DIM || w % 2 != 0 || h % 2 != 0 || frame.stride != w || len > MAX_FRAME_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::Other,
+            format!("libdrmtap bad YUV 4:2:0 geometry {w}x{h} stride {}", frame.stride),
+        ));
+    }
+    Ok((std::slice::from_raw_parts(frame.data as *const u8, len), w, h, Pixfmt::I420))
 }
 
 impl RenderConverter {
@@ -57,10 +77,25 @@ impl RenderConverter {
                 "drm: opened unprivileged render-node convert context (auto-selected)"
             ),
         }
-        Some(RenderConverter { lib, ctx })
+        Some(RenderConverter { lib, ctx, yuv420: false })
     }
 
-    /// Returns context-owned linear pixels valid ONLY until the next `convert()`; row stride is `len / height`.
+    /// Lets the next converts return I420 where libdrmtap finds that faster than RGB.
+    pub fn set_yuv420(&mut self, on: bool) {
+        if on == self.yuv420 {
+            return;
+        }
+        let Some(set) = self.lib.set_yuv420 else {
+            return;
+        };
+        // SAFETY: resolved C entry point; self.ctx is a valid render context.
+        if unsafe { set(self.ctx, on as _) } == 0 {
+            self.yuv420 = on;
+        }
+    }
+
+    /// Returns context-owned linear pixels valid ONLY until the next `convert()`; row stride is `len / height`,
+    /// but for I420 (`set_yuv420`), whose planes follow each other without gaps.
     pub fn convert(
         &mut self,
         desc: &mut drmtap_dmabuf_desc,
@@ -131,6 +166,9 @@ impl RenderConverter {
                     io::ErrorKind::Other,
                     "drmtap_convert_dmabuf produced an empty frame",
                 ));
+            }
+            if frame.format == DRM_FORMAT_YUV420 {
+                return yuv420_pixels(&frame);
             }
             let w = frame.width;
             let h = frame.height;
@@ -215,6 +253,9 @@ impl RenderConverter {
                     "drmtap_convert_packet produced an empty frame",
                 ));
             }
+            if frame.format == DRM_FORMAT_YUV420 {
+                return yuv420_pixels(&frame);
+            }
             let w = frame.width;
             let h = frame.height;
             let stride = frame.stride as usize;
@@ -270,6 +311,51 @@ impl Drop for RenderConverter {
             // this drop on the thread that created and used it (thread-local EGL + cached imports).
             unsafe { (self.lib.close)(self.ctx) };
             self.ctx = std::ptr::null_mut();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(data: &mut [u8], width: u32, height: u32, stride: u32) -> drmtap_frame_info {
+        // SAFETY: a C struct of integers and pointers, for which zero is valid.
+        let mut frame: drmtap_frame_info = unsafe { std::mem::zeroed() };
+        frame.data = data.as_mut_ptr() as _;
+        frame.width = width;
+        frame.height = height;
+        frame.stride = stride;
+        frame.format = DRM_FORMAT_YUV420;
+        frame
+    }
+
+    #[test]
+    fn a_yuv420_frame_is_three_planes_without_gaps() {
+        let mut data: Vec<u8> = (0..64 * 4 * 3 / 2).map(|i| i as u8).collect();
+        let expected = data.clone();
+        let f = frame(&mut data, 64, 4, 64);
+        // SAFETY: `data` outlives the slice and holds the planes of a 64x4 frame.
+        let (pixels, w, h, fmt) = unsafe { yuv420_pixels(&f) }.unwrap();
+        assert_eq!((w, h, fmt), (64, 4, Pixfmt::I420));
+        assert_eq!(pixels, &expected[..]);
+    }
+
+    #[test]
+    fn a_yuv420_frame_of_another_layout_is_refused() {
+        let mut data = vec![0u8; 16];
+        for (w, h, stride) in [
+            (64, 4, 256), // the stride of an RGB frame
+            (64, 4, 63),
+            (63, 4, 63),
+            (64, 3, 64),
+            (MAX_DIM + 2, 4, MAX_DIM + 2),
+            (64, MAX_DIM + 2, 64),
+            (MAX_DIM, MAX_DIM, MAX_DIM), // more than MAX_FRAME_BYTES
+        ] {
+            let f = frame(&mut data, w, h, stride);
+            // SAFETY: refused before the pixels are touched.
+            assert!(unsafe { yuv420_pixels(&f) }.is_err(), "{}x{} stride {}", w, h, stride);
         }
     }
 }

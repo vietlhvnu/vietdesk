@@ -142,6 +142,10 @@ pub trait TraitCapturer {
         false
     }
 
+    /// Whether the caller can use frames in I420 instead of RGB. A capturer that has them cheaper
+    /// may then return them, with their planes one after the other and no gaps.
+    fn set_yuv420(&mut self, _on: bool) {}
+
     #[cfg(windows)]
     fn is_gdi(&self) -> bool;
     #[cfg(windows)]

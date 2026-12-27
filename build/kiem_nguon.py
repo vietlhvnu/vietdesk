@@ -217,6 +217,10 @@ def qd7_linux():
     d = "libs/scrap/src/common/drmtap_dl.rs"
     co(d, r'INSTALLED: &str = "/usr/lib/vietdesk/libdrmtap\.so\.0"', "đường dẫn DRM sai")
     khong(d, r"/usr/lib/rustdesk", "đường dẫn DRM đụng RustDesk")
+    # Bản vá chỉ mở thêm một hàm của thư viện; mất nó thì máy vẫn chạy nhưng đổi màu chậm lại.
+    co("build.py", r"libdrmtap-yuv420\.diff'\)\n +system2\(f'git -C \"\{src\}\" checkout -q -- \.'\)\n +system2\(f'git -C \"\{src\}\" apply \"\{patch\}\"'\)$", "build.py không áp bản vá libdrmtap")
+    co(".github/patches/libdrmtap-yuv420.diff", r"^\+int drmtap_set_yuv420\(drmtap_ctx \*ctx, int on\);$", "bản vá libdrmtap thiếu hàm")
+    co(d, r'b"drmtap_set_yuv420"', "không nạp hàm drmtap_set_yuv420")
     co("res/rustdesk.service", r"^ExecStart=/usr/bin/vietdesk --service$", "service sai")
     co("res/rustdesk.service", r"^PIDFile=/run/vietdesk\.pid$", "PIDFile sai")
     for f in ("res/DEBIAN/postinst", "res/DEBIAN/postrm", "res/DEBIAN/preinst", "res/DEBIAN/prerm",

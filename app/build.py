@@ -508,6 +508,10 @@ def build_libdrmtap_so():
             raise Exception(
                 f'libdrmtap at {src} is {got_sha}, expected {LIBDRMTAP_SHA} '
                 f'(stale checkout from a different pin; removed, re-run to re-fetch)')
+        # The one change VietDesk makes to the pinned commit: I420 straight from the GPU.
+        patch = os.path.join(REPO_ROOT, '.github', 'patches', 'libdrmtap-yuv420.diff')
+        system2(f'git -C "{src}" checkout -q -- .')
+        system2(f'git -C "{src}" apply "{patch}"')
     build_dir = os.path.join(src, 'build-pkg')
     # Configure a fresh dir, or RE-configure one an earlier build left behind. Without the second
     # branch a build-pkg created before this option was added keeps its old configuration, meson

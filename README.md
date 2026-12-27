@@ -121,6 +121,8 @@ Thiếu một điều kiện, `cai.sh` vẫn cài gói nhưng dừng ở bước
 
 Trên card Intel (driver `i915`), VietDesk chụp ngay khi màn hình đổi hình thay vì theo hẹn giờ. Muốn về cách hẹn giờ: `touch ~/.config/vietdesk/drm-timer` rồi nối lại; xoá tệp đó để bật lại.
 
+Cũng trên card đó, card tự đổi màu sang dạng bộ nén AV1/VP8/VP9 cần (I420), nhờ bản vá `app/.github/patches/libdrmtap-yuv420.diff` mà `build.py` áp lên `libdrmtap` lúc build. Màn hình xoay, HDR, chiều ngang không chia hết cho 64 hay chiều cao không chia hết cho 4 thì tự dùng cách cũ, hình vẫn đúng.
+
 Máy không có RustDesk thì cài thẳng bằng `sudo apt install ./vietdesk-1.5.5-x86_64.deb`.
 
 ## 7. Giới hạn hiện tại
