@@ -7,6 +7,11 @@ if [ "$1" = configure ]; then
 	INITSYS=$(ls -al /proc/1/exe | awk -F' ' '{print $NF}' | awk -F'/' '{print $NF}')
 	ln -f -s /usr/share/vietdesk/vietdesk /usr/bin/vietdesk
 
+	# The service runs as root, so nobody else may own what it loads. dpkg leaves the owner of a
+	# directory that is already there, and the first packages had the build user's.
+	{ dpkg -L vietdesk | xargs -d '\n' stat -c '%u %n' 2>/dev/null || true; } |
+		sed -n 's/^[1-9][0-9]* //p' | xargs -rd '\n' chown -h root:root
+
 	if [ "systemd" == "$INITSYS" ]; then
 
 		if [ -e /etc/systemd/system/vietdesk.service ]; then

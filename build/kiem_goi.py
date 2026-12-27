@@ -59,6 +59,12 @@ def kiem_deb(ra, bien, tam):
     for truong in ("Conflicts", "Replaces", "Breaks", "Provides"):
         _, co = chay("dpkg-deb", "-f", deb, truong)
         dat(f"deb: không có {truong}", co.strip() == "", co.strip())
+    # Dịch vụ chạy bằng root: mọi tệp phải thuộc root, người khác không ghi được, không có setuid.
+    ma, ke = chay("dpkg-deb", "-c", deb)
+    muc = [d.split(None, 5) for d in ke.splitlines()]
+    la = [m[5] for m in muc if m[1] != "root/root" or "s" in m[0].lower()
+          or (m[0][0] != "l" and "w" in (m[0][5], m[0][8]))]
+    dat("deb: mọi tệp thuộc root, người khác không ghi được, không setuid", ma == 0 and len(muc) > 50 and not la, ", ".join(la[:3]))
     ma, _ = chay("dpkg-deb", "-R", deb, tam / "deb", han=120)
     if not dat("deb: giải nén được", ma == 0):
         return
