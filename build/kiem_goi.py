@@ -3,7 +3,7 @@
     python3 kiem_goi.py <thư mục ra> --bien <tệp biến build> [--sdk <android-sdk>] [--chi deb,apk,exe]
 
 Tệp biến build có VIETDESK_MAY_CHU và VIETDESK_KHOA; script không in khoá ra màn hình.
-Thoát 0 khi mọi mục đạt, 1 khi có mục hỏng.
+Thoát 0 khi mọi mục đạt, 1 khi có mục hỏng, 2 khi tham số không hợp lệ.
 """
 import argparse
 import os
@@ -132,25 +132,31 @@ def kiem_exe(ra, bien):
         dat(f"exe: kèm {t}", (rel / t).is_file())
 
 
+def chon_goi(gia_tri):
+    goi = {ten.strip() for ten in gia_tri.split(",")}
+    if not goi <= {"deb", "apk", "exe"}:
+        raise argparse.ArgumentTypeError("chỉ nhận deb, apk, exe, cách nhau bằng dấu phẩy")
+    return goi
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("ra", type=Path)
     p.add_argument("--bien", type=Path, required=True)
     p.add_argument("--sdk", type=Path, default=Path(os.environ.get("ANDROID_HOME", Path.home() / "vd-tc/android-sdk")))
-    p.add_argument("--chi", default="deb,apk,exe")
+    p.add_argument("--chi", type=chon_goi, default="deb,apk,exe")
     a = p.parse_args()
     bien = dict(d.split("=", 1) for d in a.bien.read_text().replace("\r", "").splitlines() if "=" in d and not d.startswith("#"))
     if not (bien.get("VIETDESK_MAY_CHU") and len(bien.get("VIETDESK_KHOA", "")) == 44):
         print("Tệp biến build thiếu VIETDESK_MAY_CHU hoặc VIETDESK_KHOA")
         return 1
-    chi = set(a.chi.split(","))
     with tempfile.TemporaryDirectory(prefix="vd-kiem-") as t:
         tam = Path(t)
-        if "deb" in chi:
+        if "deb" in a.chi:
             kiem_deb(a.ra, bien, tam)
-        if "apk" in chi:
+        if "apk" in a.chi:
             kiem_apk(a.ra, bien, tam, a.sdk)
-        if "exe" in chi:
+        if "exe" in a.chi:
             kiem_exe(a.ra, bien)
     print(f"\n{'ĐẠT TẤT CẢ' if not LOI else f'HỎNG {len(LOI)} mục'}")
     return 1 if LOI else 0
