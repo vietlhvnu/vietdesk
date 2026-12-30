@@ -1,0 +1,24 @@
+name: Kiểm tra VietDesk
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Kiểm tra nguồn phát hành
+        run: python3 -X utf8 build/kiem_nguon.py --phat-hanh
+      - name: Kiểm thử script build
+        run: python3 -X utf8 build/tests/test_build.py
+      - name: Kiểm thử quy tắc kiểm tra gói
+        run: python3 -X utf8 build/tests/test_packages.py

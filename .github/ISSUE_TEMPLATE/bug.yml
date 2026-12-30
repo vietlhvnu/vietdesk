@@ -1,0 +1,51 @@
+name: Báo lỗi / Bug report
+description: Giúp tái hiện lỗi VietDesk. / Help us reproduce a VietDesk bug.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Đây là nơi công khai.** Không đăng lỗ hổng bảo mật hay tệp cấu hình. Xoá ID máy, địa chỉ máy chủ, mật khẩu, khoá và dữ liệu cá nhân khỏi nội dung, log và ảnh trước khi tải lên.
+
+        **This is public.** Do not post vulnerabilities or configuration files. Remove device IDs, server addresses, passwords, keys and personal data from text, logs and screenshots before uploading.
+  - type: input
+    id: version
+    attributes:
+      label: Phiên bản VietDesk hoặc mã commit / VietDesk version or commit
+      description: Nếu hai máy dùng bản khác nhau, ghi cả hai. / List both versions if they differ.
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Nguồn gói cài hoặc cách build / Package source or build method
+      description: Nếu tự build, ghi tên script và có nhúng máy chủ hay không. / For a local build, name the script and say whether it embeds server settings.
+    validations:
+      required: true
+  - type: input
+    id: platforms
+    attributes:
+      label: Hệ điều hành và phiên bản / OS and version
+      description: Máy điều khiển → máy được điều khiển, hoặc chỉ máy gặp lỗi nếu chưa kết nối. / Controller → remote device, or just the affected device if offline.
+      placeholder: Windows 11 → Ubuntu 22.04
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Các bước tái hiện / Steps to reproduce
+      description: Ghi từng bước và tần suất gặp lỗi. / List each step and how often the bug occurs.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Kết quả mong đợi / Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Kết quả thực tế / Actual result
+      description: Nếu có thông báo lỗi, chỉ trích phần đã loại dữ liệu nhạy cảm. / Quote only the redacted part of any error message.
+    validations:
+      required: true

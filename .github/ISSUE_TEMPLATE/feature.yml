@@ -1,0 +1,29 @@
+name: Đề xuất tính năng / Feature request
+description: Mô tả nhu cầu và kết quả mong muốn. / Describe your use case and desired outcome.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Đây là nơi công khai.** Không đăng lỗ hổng bảo mật. Dùng dữ liệu giả trong ví dụ. Xoá ID máy, địa chỉ máy chủ, mật khẩu, khoá và dữ liệu cá nhân khỏi ảnh trước khi tải lên.
+
+        **This is public.** Do not post vulnerabilities. Use fictional data in examples. Remove device IDs, server addresses, passwords, keys and personal data from screenshots before uploading.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Bạn đang gặp khó khăn gì? / What problem are you trying to solve?
+      description: Mô tả một tình huống cụ thể và cách bạn đang xử lý. / Give an example and describe your current workaround, if any.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Kết quả mong muốn / Desired outcome
+      description: Bạn sẽ làm gì và thấy kết quả nào khi tính năng hoạt động? / What would you do and what would you see if this worked?
+    validations:
+      required: true
+  - type: input
+    id: platforms
+    attributes:
+      label: Nền tảng liên quan / Relevant platforms
+      description: Nếu có hai máy, ghi theo chiều điều khiển. / For two devices, list the controller first.
+      placeholder: Android 14 → Windows 11

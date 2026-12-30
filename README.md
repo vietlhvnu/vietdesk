@@ -1,18 +1,21 @@
 # VietDesk
 
-**Version:** 1.5.5 (theo lõi) · **Owner:** nhóm VietDesk · **Last reviewed:** 2026-12-26 · **Status:** Draft
+[English](#english) · [Build](#build) · [Đóng góp](CONTRIBUTING.md) · [Bảo mật](SECURITY.md) · [Thay đổi](CHANGELOG.md)
 
-> Dành cho người muốn tự build VietDesk và tự dựng máy chủ: VietDesk là gì, build thế nào, chạy máy chủ riêng ra sao.
+**VietDesk giúp bạn điều khiển máy tính từ xa qua máy chủ do bạn chọn.** Ví dụ, bạn có thể dùng máy Windows để hỗ trợ một máy Ubuntu đã cho phép kết nối. VietDesk có tên gói, dịch vụ và thư mục cấu hình riêng để cài cạnh RustDesk.
 
-[English summary](#english)
+VietDesk là bản sửa đổi độc lập từ [RustDesk](https://github.com/rustdesk/rustdesk) 1.5.5. Số 1.5.5 là phiên bản lõi. Khi báo lỗi, hãy ghi thêm mã commit của VietDesk. Dự án không liên kết với RustDesk hay Purslane Tech.
 
-## 1. VietDesk là gì
+## 1. Bắt đầu từ đâu?
 
-VietDesk là ứng dụng điều khiển máy tính từ xa, chạy trên Windows, Ubuntu và Android. Ví dụ: ngồi ở máy này, mở VietDesk, nhập ID của máy kia rồi thao tác như ngồi trước nó.
+| Bạn muốn | Bước đầu tiên |
+|---|---|
+| Xem dự án thay đổi gì | Đọc [nhật ký thay đổi](CHANGELOG.md) và [ghi công](NOTICE.md). |
+| Kiểm tra mã nguồn | Chạy ba lệnh trong [hướng dẫn đóng góp](CONTRIBUTING.md). Chưa cần cài ứng dụng hay tạo máy chủ. |
+| Tự tạo gói cài đặt | Xem mục 3. Bắt đầu trên Ubuntu để tạo phần mã nối dùng chung. |
+| Hỗ trợ một thiết bị | Chỉ kết nối khi được phép. Hãy xác nhận cả hai thiết bị đã cấu hình cùng máy chủ phù hợp. |
 
-VietDesk là bản sửa đổi của [RustDesk](https://github.com/rustdesk/rustdesk) 1.5.5. VietDesk không liên kết với RustDesk hay Purslane Tech.
-
-Mã nguồn: <https://github.com/vietlhvnu/vietdesk>
+**Có thể tự build** cho Windows x64, Ubuntu x86_64 và Android arm64. Bản Windows chưa ký số. macOS và iOS vẫn đang phát triển. Máy chủ mặc định chỉ có khi người build chủ động cấu hình.
 
 ## 2. Khác RustDesk chỗ nào
 
@@ -26,9 +29,33 @@ Mã nguồn: <https://github.com/vietlhvnu/vietdesk>
 | Chụp màn hình trên Linux | Bật sẵn đường DRM (đọc thẳng từ card đồ hoạ) |
 | Tệp cấu hình ký bằng khoá RustDesk | Không nhận |
 
+### Một phiên theo ID đi qua đâu?
+
+Hình 1 mô tả phía máy điều khiển. Khi bạn nhập ID và mở phiên, giao diện Flutter chuyển yêu cầu cho lõi Rust. Dịch vụ `hbbs` giúp tìm thiết bị. Hai máy có thể truyền dữ liệu trực tiếp. Khi phải chuyển tiếp, ứng dụng dùng `hbbr` nếu dịch vụ này được cấu hình.
+
+![Flutter mở phiên qua lõi Rust. Lõi Rust tìm thiết bị qua hbbs và kết nối trực tiếp hoặc qua hbbr.](.github/vietdesk.png)
+
+*Hình 1. Máy điều khiển dùng các đường kết nối khác nhau để tìm thiết bị và truyền dữ liệu.*
+
+| Muốn đọc mã nào? | Tệp bắt đầu |
+|---|---|
+| Mở phiên từ giao diện | [Flutter](app/flutter/lib/models/model.dart) và [hàm nối Rust](app/src/flutter_ffi.rs) |
+| Kết nối trực tiếp và chuyển tiếp | [Client](app/src/client.rs) và [dịch vụ tự lưu trữ](may-chu/compose.yml) |
+| Chụp màn hình Ubuntu | [Bộ chụp DRM](app/src/server/drm_capturer.rs) và [xử lý ảnh](app/libs/scrap/src/common/drm_reader.rs) |
+
+<a id="build"></a>
+
 ## 3. Build
 
-Phần này đi từ máy trắng tới tệp cài đặt. Build Ubuntu trước, vì bản Windows dùng lại phần mã nối (bridge) sinh ra trên Linux.
+Bắt đầu trên một máy thử. Các script cài công cụ có thể cài thêm phần mềm và tải nhiều thư viện. Dùng thư mục riêng cho từng lần thử để giữ lại bản đang hoạt động.
+
+```bash
+git clone https://github.com/vietlhvnu/vietdesk.git
+cd vietdesk
+git rev-parse --short HEAD
+```
+
+Lưu lại mã commit vừa in. Mọi lệnh tiếp theo chạy từ gốc kho, trừ khi có ghi chú khác.
 
 ### 3.1 Ubuntu (`.deb`)
 
@@ -37,17 +64,24 @@ Cần Ubuntu 22.04 (WSL2 cũng được) có quyền `sudo`. Chạy từ thư m�
 ```bash
 bash build/linux/cai-cong-cu.sh
 bash build/linux/sinh-bridge.sh app ~/vd-bridge
-VIETDESK_BIEN=~/bien-build.env bash build/linux/build-deb.sh app ~/vd-bridge ~/vd-ra
+VIETDESK_CONG_KHAI=1 bash build/linux/build-deb.sh app ~/vd-bridge ~/vd-ra
 ```
 
-Tệp `bien-build.env` chứa hai dòng (xem mục 5):
+Lệnh trên tạo gói không nhúng thông tin máy chủ. Kiểm tra kết quả trước khi cài. Lệnh đầu in tên gói, phiên bản và kiến trúc. Lệnh sau tính mã băm để so sánh với kết quả của script build.
+
+```bash
+dpkg-deb -f ~/vd-ra/vietdesk-1.5.5-x86_64.deb Package Version Architecture
+sha256sum ~/vd-ra/vietdesk-1.5.5-x86_64.deb
+```
+
+Nếu muốn nhúng cấu hình riêng, thay `VIETDESK_CONG_KHAI=1` bằng `VIETDESK_BIEN=~/bien-build.env`. Đặt tệp này ngoài kho mã nguồn. Thay hai giá trị trong ngoặc bằng địa chỉ và **khoá công khai** của máy chủ.
 
 ```ini
 VIETDESK_MAY_CHU=<địa chỉ máy chủ, có thể kèm :cổng>
 VIETDESK_KHOA=<khoá công khai của máy chủ>
 ```
 
-Chưa có máy chủ thì thay `VIETDESK_BIEN=...` bằng `VIETDESK_CONG_KHAI=1`.
+Không gửi gói có nhúng địa chỉ nội bộ lên kho công khai. Người nhận có thể đọc cấu hình nhúng trong gói.
 
 ### 3.2 Android (`.apk`, arm64)
 
@@ -55,7 +89,7 @@ Tạo khoá ký một lần rồi giữ kỹ: mất khoá thì không cập nh�
 
 ```bash
 bash build/linux/tao-khoa-android.sh ~/.android-vietdesk
-KHOA_ANDROID=~/.android-vietdesk VIETDESK_BIEN=~/bien-build.env \
+KHOA_ANDROID=~/.android-vietdesk VIETDESK_CONG_KHAI=1 \
   bash build/linux/build-apk.sh app ~/vd-bridge ~/vd-ra
 ```
 
@@ -67,10 +101,10 @@ Cần cài sẵn Visual Studio Build Tools (C++), Git, 7-Zip và Python 3.13 (c�
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File build\windows\cai-cong-cu.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File build\windows\build-win.ps1 -Nguon app -Ra D:\vd-build\ra\win -Bien C:\duong-dan\bien-build.env
+powershell -NoProfile -ExecutionPolicy Bypass -File build\windows\build-win.ps1 -Nguon app -Ra D:\vd-build\ra\win -CongKhai
 ```
 
-Chưa có máy chủ thì thay `-Bien ...` bằng `-CongKhai`. Muốn đổi thư mục làm việc `D:\vd-build` thì đặt biến `VIETDESK_GOC`; `-Ra` phải nằm trong thư mục đó.
+Khi cần nhúng cấu hình riêng, thay `-CongKhai` bằng `-Bien <đường dẫn tệp biến>`. Muốn đổi thư mục làm việc `D:\vd-build` thì đặt biến `VIETDESK_GOC`; `-Ra` phải nằm trong thư mục đó.
 
 ## 4. Dựng máy chủ riêng
 
@@ -102,14 +136,17 @@ Thư mục `may-chu/data/` chứa khoá riêng của máy chủ. Sao lưu và kh
 
 ## 6. Cài trên Ubuntu cạnh RustDesk
 
+**Chỉ dùng sau khi đọc các điều kiện bên dưới.** Các lệnh dưới đây là các thao tác độc lập. Chọn đúng một thao tác cần thiết. Luôn chuẩn bị cách truy cập dự phòng trước khi đổi gói.
+
 Script trong `cai-ubuntu/` dành cho máy **đang chạy RustDesk** và muốn thêm VietDesk mà không làm đứt phiên. Đặt gói cài cùng thư mục, đúng tên ghi ở đầu script, rồi:
 
-```bash
-sudo bash cai.sh        # cài
-sudo bash mat-khau.sh   # đặt hoặc đổi mật khẩu cố định
-sudo bash nang-cap.sh   # đổi sang gói mới, giữ ID và mật khẩu; thêm chữ "cu" để về gói cũ
-sudo bash lui.sh        # gỡ VietDesk
-```
+| Mục đích | Lệnh trong thư mục `cai-ubuntu/` |
+|---|---|
+| Cài đặt | `sudo bash cai.sh` |
+| Đặt hoặc đổi mật khẩu cố định | `sudo bash mat-khau.sh` |
+| Nâng cấp | `sudo bash nang-cap.sh` |
+| Quay lại gói cũ đã kiểm tra | `sudo bash nang-cap.sh cu` |
+| Gỡ VietDesk | `sudo bash lui.sh` |
 
 Cần đủ hai điều kiện trước khi chạy `cai.sh`:
 
@@ -139,12 +176,24 @@ Máy không có RustDesk thì cài thẳng bằng `sudo apt install ./vietdesk-1
 
 ## 8. Kiểm trước khi phát hành
 
+Quy trình [kiểm tra tự động](.github/workflows/checks.yml) chạy khi mở hoặc cập nhật pull request và khi đẩy mã vào `main`. Xem lệnh chạy tại máy trong [CONTRIBUTING.md](CONTRIBUTING.md). Các kiểm tra này chưa xác nhận một gói cài đặt chạy được.
+
+Trước khi công bố, người bảo trì cần kiểm tra thêm trên máy có đủ dữ liệu đối chiếu.
+
 ```bash
 python3 build/kiem_nguon.py --phat-hanh   # đúng quyết định thương hiệu, đủ giấy phép
 python3 build/kiem_cong_khai.py           # không lộ bí mật hay thông tin nội bộ
 ```
 
 `kiem_cong_khai.py` cần tệp nguồn gốc `rd.tgz`, `hbb.tgz` trong `VIETDESK_GOC/goc`, cùng `may-chu/.env` và tệp biến build. Máy không có hai tệp sau thì thêm `--khong-co-bi-mat`.
+
+Chỉ dùng `build/kiem_goi.py` khi kiểm tra **gói có nhúng cấu hình riêng**. Trên Linux hoặc WSL, ví dụ sau chỉ kiểm tra gói Ubuntu. Thư mục đầu ra phải chứa đúng một gói phù hợp.
+
+```bash
+python3 build/kiem_goi.py ~/vd-ra --bien ~/bien-build.env --chi deb
+```
+
+Trước khi gửi gói cho người khác, hãy thử cài, mở phiên có sự đồng ý, ngắt kết nối và quay lui trên máy thử. Ghi rõ mã commit, nền tảng, cách xác minh và giới hạn còn lại.
 
 ## 9. Giấy phép và ghi công
 
@@ -169,8 +218,26 @@ Ai phát bản đã sửa, hoặc cho người khác dùng qua mạng, phải cu
 
 ## English
 
-VietDesk is a remote desktop application for Windows, Ubuntu and Android, modified from [RustDesk](https://github.com/rustdesk/rustdesk) 1.5.5. It is not affiliated with RustDesk or Purslane Tech.
+VietDesk is an independently maintained modification of [RustDesk](https://github.com/rustdesk/rustdesk) 1.5.5. It supports self-hosted remote assistance on Windows x64, Ubuntu x86_64 and Android arm64. Use it only with permission. VietDesk is unaffiliated with RustDesk and Purslane Tech.
 
-Differences: its own name, icon and package identifiers so it installs next to RustDesk; a different device ID; no built-in public server (set `VIETDESK_MAY_CHU` and `VIETDESK_KHOA` at build time, or enter them in the app); update checks disabled. macOS and iOS are work in progress. Build scripts are in `build/`, the self-hosted server setup is in `may-chu/`.
+The client has separate package identifiers, settings, services and device IDs so that it can coexist with RustDesk. A public build has no preset server. Both endpoints need compatible server settings. The client uses `hbbs` for discovery and can connect directly or use `hbbr` for relay. Automatic update checks are disabled. Windows installers are unsigned. Apple builds are experimental.
 
-Licensed under [AGPL-3.0](LICENCE). Original copyright belongs to Purslane Tech Pte. Ltd. and the RustDesk contributors; see [NOTICE.md](NOTICE.md) for the list of changes.
+### Try the source checks
+
+Clone this repository, enter the project directory and follow [the three local checks](CONTRIBUTING.md). They require Python and Bash. No server or signing key is needed. See the [change history](CHANGELOG.md) to distinguish VietDesk work from the upstream baseline.
+
+### Build an Ubuntu package
+
+Use a dedicated Ubuntu 22.04 x86_64 build environment with sudo access. Review the [tool installer](build/linux/cai-cong-cu.sh) first. It installs packages and downloads build dependencies. Run these commands from the repository root.
+
+```bash
+bash build/linux/cai-cong-cu.sh
+bash build/linux/sinh-bridge.sh app ~/vd-bridge
+VIETDESK_CONG_KHAI=1 bash build/linux/build-deb.sh app ~/vd-bridge ~/vd-ra
+```
+
+Inspect the package under `~/vd-ra` before installation. Keep the generated bridge for Android and Windows builds. The scripts in `cai-ubuntu/` target specific package names and checksums and require a configured server. They are separate from the general build process.
+
+For a private configuration, supply the server address and its public key together. Treat embedded settings as visible to anyone with the installer. Keep signing keys and private server keys outside this repository.
+
+[Contributing](CONTRIBUTING.md) · [Private security reports](SECURITY.md) · [AGPL-3.0](LICENCE) · [Attribution](NOTICE.md)
